@@ -21,7 +21,7 @@ fn presence_state(state: &str) -> &'static str {
         "menu" => "menu",
         "selectPlay" | "selectDrawings" => "song_select",
         "play" => "playing",
-        "resultScreen" => "results",
+        "resultScreen" | "rankingVs" | "rankingTagCoop" | "rankingTeam" => "results",
         "edit" | "selectEdit" => "editing",
         "selectMulti" | "lobby" | "matchSetup" => "multiplayer",
         _ => "idle",

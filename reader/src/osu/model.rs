@@ -161,6 +161,13 @@ pub const OBSERVED_STATE_NAMES: &[(i32, &str)] = &[
     (4, "selectEdit"),
     (5, "selectPlay"),
     (7, "resultScreen"),
+    // stable's multiplayer. a room's plays end in the ranking ones, never in resultScreen
+    (11, "lobby"),
+    (12, "matchSetup"),
+    (13, "selectMulti"),
+    (14, "rankingVs"),
+    (17, "rankingTagCoop"),
+    (18, "rankingTeam"),
 ];
 
 /// 观测集内 → 名字；观测集外 → `""`（调用方负责加 `state.name` 降级标记）。
@@ -394,4 +401,32 @@ impl Snapshot {
 pub struct DerivedKeys {
     pub identity: String,
     pub mod_signature: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::osu::invariants::i01_state_name;
+    use crate::osu::offsets::{default_ppysb_table, default_stable_table};
+
+    // the helper counts a room's play by these names
+    #[test]
+    fn stable_room_screens_are_named() {
+        for (number, name) in [(11, "lobby"), (12, "matchSetup"), (13, "selectMulti"), (14, "rankingVs"), (17, "rankingTagCoop"), (18, "rankingTeam")] {
+            for table in [default_stable_table(), default_ppysb_table()] {
+                assert_eq!(table.state_name(number).unwrap_or_else(|| state_name_for(number)), name);
+            }
+            let snapshot = Snapshot { state_number: Some(number), state_name: Some(name.into()), ..Default::default() };
+            assert!(i01_state_name(&snapshot).is_clean(), "{name}");
+        }
+    }
+
+    // an unnamed screen isn't a misread either, its frames still come through
+    #[test]
+    fn every_stable_state_number_is_read() {
+        for number in 0..=23 {
+            let snapshot = Snapshot { state_number: Some(number), state_name: Some(state_name_for(number).into()), ..Default::default() };
+            assert!(i01_state_name(&snapshot).is_clean(), "{number}");
+        }
+    }
 }

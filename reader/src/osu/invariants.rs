@@ -46,8 +46,9 @@ pub const MIN_DWELL: Duration = Duration::from_secs(10);
 pub const FREEZE_WINDOW: Duration = Duration::from_secs(30);
 /// L0 失败后的退避阶梯（秒），最后一档封顶。
 pub const BACKOFF_SECONDS: &[u64] = &[2, 4, 8, 16, 30];
-/// 状态整数的**合理区间**上界（观测集 0/1/2/4/5/7；越界 = 指针串了 ⇒ L1 失败）。
-pub const STATE_INDEX_MAX: i32 = 15;
+/// 状态整数的**合理区间**上界（越界 = 指针串了 ⇒ L1 失败）。
+// stable's last one. rankingTagCoop and rankingTeam are 17 and 18
+pub const STATE_INDEX_MAX: i32 = 23;
 /// C# 字符串的码元上限（超过即不可能是路径/元信息，`win.rs` 的硬上限 4096 更宽）。
 pub const STRING_MAX_UNITS: usize = 512;
 /// id/set 的上界（osu! 现有 id 在 1e8 量级；1e9 留足两个数量级）。

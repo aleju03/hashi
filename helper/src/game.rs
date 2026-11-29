@@ -769,6 +769,7 @@ mod tests {
         assert_eq!(captured(&[lazer("lobby", 0.0), lazer("play", 0.0), lazer("play", 30_000.0), lazer("play", 91_000.0), lazer("lobby", 91_500.0)]), 1);
         let stable = |state, live| frame("stable", state, live);
         assert_eq!(captured(&[stable("matchSetup", 0.0), stable("play", 91_000.0), stable("rankingVs", 91_500.0)]), 1);
+        assert_eq!(captured(&[stable("matchSetup", 0.0), stable("play", 91_000.0), stable("rankingTeam", 91_500.0)]), 1);
     }
 
     // tosu-torii says play on torii's results screen, with the song back at the preview after it
