@@ -98,6 +98,9 @@ fn frame(snapshot: &Snapshot, mut raw: Value) -> Value {
     if snapshot.replay && snapshot.state_name.as_deref() == Some("play") {
         raw["play"]["replay"] = json!(true);
     }
+    if let Some(player) = &snapshot.replay_player {
+        raw["replayPlayer"] = json!(player);
+    }
     // stable counts retries, not replays watched: what tells the two apart when the results match
     if let Some(retries) = snapshot.retries.filter(|_| snapshot.state_name.as_deref() == Some("play")) {
         raw["play"]["retries"] = json!(retries);

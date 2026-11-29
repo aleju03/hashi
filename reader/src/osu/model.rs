@@ -289,6 +289,8 @@ pub struct Snapshot {
     /// stable：结算成绩的玩家名与本机账号名（cfg 里的 `Username = …`）全部不匹配
     /// （`osu::stable::replay_from_player_name`）。
     pub replay: bool,
+    // stable: the name on that score, when it doesn't look like this computer's account
+    pub replay_player: Option<String>,
     /// 当前成绩的回放文件哈希（64-hex store key，`lazer` only）。
     ///
     /// 来源：play 态 `Player.Score → ScoreInfo.<Hash>`；resultScreen 态

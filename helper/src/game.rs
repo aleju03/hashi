@@ -316,11 +316,26 @@ fn live_accuracy(raw: &Value, settings: Option<&crate::types::Settings>) -> Opti
     Some(json!({ "columns": columns, "hands": { "left": acc(&hands[0]), "right": acc(&hands[1]) }, "judged": judged }))
 }
 
-pub(crate) fn on_frame(b: &Arc<Bridge>, raw: Value) {
+// the reader goes by stable's .cfg, which has whatever was last typed into the login box. a score
+// in the connected account's name is the player's own all the same
+fn own_play(raw: &mut Value, account: Option<String>) {
+    let Some(name) = str_of(raw.get("replayPlayer")) else { return };
+    let plain = |n: &str| n.trim().replace('_', " ").to_lowercase();
+    if account.is_some_and(|a| plain(&a) == plain(&name)) {
+        for part in ["play", "resultsScreen"] {
+            if let Some(o) = raw.get_mut(part).and_then(Value::as_object_mut) {
+                o.remove("replay");
+            }
+        }
+    }
+}
+
+pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
     let game = json!({ "client": raw.get("client"), "game": raw.get("game") });
     let mut finished = None;
     {
         let mut s = b.st();
+        own_play(&mut raw, s.config.connection.as_ref().and_then(|c| str_of(Some(&c.username))));
         let live = live_accuracy(&raw, s.config.settings.as_ref());
         let t = &mut s.reader;
         t.last_frame_at = now_ms();
@@ -835,6 +850,18 @@ mod tests {
         let mut frames = play.to_vec();
         frames.extend([lazer("play", 0.0), lazer("play", 91_000.0), lazer("resultScreen", 91_000.0), lazer("selectPlay", 0.0)]);
         assert_eq!(captured(&frames), 2);
+    }
+
+    #[test]
+    fn a_score_in_the_connected_name_is_your_own() {
+        let check = |account: Option<&str>| {
+            let mut raw = json!({ "replayPlayer": "Some One", "play": { "replay": true }, "resultsScreen": { "replay": true } });
+            super::own_play(&mut raw, account.map(String::from));
+            (raw["play"]["replay"] == true, raw["resultsScreen"]["replay"] == true)
+        };
+        assert_eq!(check(Some("some_one")), (false, false));
+        assert_eq!(check(Some("another")), (true, true));
+        assert_eq!(check(None), (true, true));
     }
 
     #[tokio::test]

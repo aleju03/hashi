@@ -301,7 +301,12 @@ pub fn replay_from_player_name(player_name: Option<&str>, local_names: &[String]
     let Some(name) = player_name.map(str::trim).filter(|name| !name.is_empty()) else {
         return false;
     };
-    !local_names.is_empty() && local_names.iter().all(|candidate| candidate != name)
+    // a name that couldn't be an osu! username is a misread
+    let username = (2..=15).contains(&name.chars().count()) && name.chars().all(|c| c.is_ascii_alphanumeric() || " _-[]".contains(c));
+    // the .cfg has what was typed to log in: any capitals, _ or a space, or an email
+    let same = |a: &str| a.replace('_', " ").eq_ignore_ascii_case(&name.replace('_', " "));
+    let mut known = local_names.iter().filter(|n| !n.contains('@')).peekable();
+    username && known.peek().is_some() && known.all(|n| !same(n))
 }
 
 /// [`local_player_names`] 的 10 s 目录缓存：结算屏每帧（250 ms）都会走到这里，
@@ -1264,3 +1269,20 @@ pub fn game_folder(_image_path: &std::path::Path) -> Option<String> {
     None
 }
 
+#[cfg(test)]
+mod name_tests {
+    use super::replay_from_player_name;
+
+    #[test]
+    fn whose_play_by_the_name_on_it() {
+        let other = |name, local: &[&str]| replay_from_player_name(Some(name), &local.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert!(other("someone", &["Aleju03"]));
+        assert!(!other("Aleju03", &["aleju03"]));
+        assert!(!other("a_b c", &["A b_C"]));
+        // logged in with an email: the name isn't known
+        assert!(!other("someone", &["me@example.com"]));
+        assert!(other("someone", &["me@example.com", "Aleju03"]));
+        assert!(!other("\u{1}\u{fffd}x", &["Aleju03"]));
+        assert!(!other("someone", &[]));
+    }
+}
