@@ -786,8 +786,11 @@ Keys: 4
         assert_eq!(red.get_pixel(20, 5).0, [255, 0, 0, 255]);
         assert_eq!(size("hashi-4k-judgement-5.png"), Some((1, 1)));
 
-        // a size for all of them, the game's art for what the skin has none of
-        super::apply(&dir, 4, r#"{"judgements":{"scale":2}}"#, None).unwrap();
+        // a size for one, then for all of them, the game's art for what the skin has none of
+        super::apply(&dir, 4, r#"{"judgements":{"scales":[null,2]}}"#, None).unwrap();
+        assert_eq!(size("hashi-4k-judgement-1.png"), Some((80, 20)));
+        assert!(size("hashi-4k-judgement-4@2x.png").is_none());
+        super::apply(&dir, 4, r#"{"judgements":{"scales":[2,2,2,2,2,2]}}"#, None).unwrap();
         assert_eq!(size("hashi-4k-judgement-1.png"), Some((80, 20)));
         assert!(size("hashi-4k-judgement-4@2x.png").is_some());
         assert!(size("hashi-4k-judgement-5.png").is_none(), "{}", ini());

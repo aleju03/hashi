@@ -74,8 +74,8 @@ pub(crate) struct Judgements {
     // shown as nothing at all
     pub hide: Vec<bool>,
     pub colors: Vec<Option<String>>,
-    // all of them this many times their size
-    pub scale: Option<f64>,
+    // each this many times its size
+    pub scales: Vec<Option<f64>>,
 }
 
 pub(super) const JUDGEMENTS: usize = 6;
@@ -84,8 +84,8 @@ const JUDGEMENT_KEYS: [&str; JUDGEMENTS] = ["Hit300g", "Hit300", "Hit200", "Hit1
 pub(super) const JUDGEMENT_NAMES: [&str; JUDGEMENTS] = ["mania-hit300g-0", "mania-hit300", "mania-hit200", "mania-hit100", "mania-hit50", "mania-hit0"];
 
 impl Judgements {
-    fn scale(&self) -> Option<f64> {
-        self.scale.filter(|s| s.is_finite() && (s - 1.0).abs() >= 0.005).map(|s| s.clamp(0.25, 4.0))
+    fn scale(&self, j: usize) -> Option<f64> {
+        self.scales.get(j).copied().flatten().filter(|s| s.is_finite() && (s - 1.0).abs() >= 0.005).map(|s| s.clamp(0.25, 4.0))
     }
 
     fn swap(&self, j: usize) -> Option<&str> {
@@ -601,10 +601,9 @@ pub(super) fn apply(p: &Profile, edits: &Edits, keys: usize, skin: &Skin, source
 // computer, the judgement gets art of its own
 #[allow(clippy::too_many_arguments)]
 fn judgements(p: &Profile, out: &mut Profile, edits: &Judgements, skin: &Skin, sources: &Sources, full: bool, made: &mut Vec<Made>, swapped: &mut Vec<Swapped>) {
-    let scale = edits.scale();
     out.judgements.resize(JUDGEMENTS + 1, None);
     for (j, name) in JUDGEMENT_NAMES.iter().enumerate() {
-        let (swap, tint) = (edits.swap(j), edits.color(j));
+        let (swap, tint, scale) = (edits.swap(j), edits.color(j), edits.scale(j));
         let hide = edits.hide.get(j).copied().unwrap_or(false);
         if swap.is_none() && tint.is_none() && scale.is_none() && !hide {
             continue;

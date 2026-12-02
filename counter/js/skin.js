@@ -662,7 +662,7 @@ function skinFresh() {
     // each a list of pictures, see skin-sides.js, null keeping the skin's own
     sides: { left: null, right: null }, sideWhich: "left", sideAt: null, sideAlso: [],
     // each MAX to MISS: another picture, hidden, a color; and one size for all of them in percent
-    judgements: { swap: [], hide: [], colors: [], scale: null },
+    judgements: { swap: [], hide: [], colors: [], scales: [] },
     // which judgements the Judgements tab works on, 0 MAX to 5 MISS
     judgeSel: [],
   };
@@ -710,9 +710,9 @@ function skinEditsJson(page) {
     });
   }
   const j = e.judgements;
-  if (j && (j.swap.some(Boolean) || j.hide.some(Boolean) || j.colors.some(Boolean) || j.scale != null)) {
+  if (j && (j.swap.some(Boolean) || j.hide.some(Boolean) || j.colors.some(Boolean) || j.scales.some(Boolean))) {
     const six = (list) => Array.from({ length: 6 }, (_, i) => list[i] ?? null);
-    out.judgements = { swap: six(j.swap), hide: six(j.hide).map(Boolean), colors: six(j.colors), scale: j.scale == null ? null : j.scale / 100 };
+    out.judgements = { swap: six(j.swap), hide: six(j.hide).map(Boolean), colors: six(j.colors), scales: six(j.scales).map((p) => (p ? p / 100 : null)) };
   }
   const sides = ["left", "right", "over"].filter((s) => e.sides?.[s]);
   if (sides.length) out.sides = Object.fromEntries(sides.map((s) => [s, e.sides[s]]));
@@ -780,6 +780,10 @@ function skinRestored(state) {
   for (const k of ["picks", "parts", "swapPart", "swapCols"]) delete e[k];
   e.sel = [];
   e.judgeSel = [];
+  // one size went for all of them before each had its own
+  const j = (e.judgements = { ...skinFresh().judgements, ...e.judgements });
+  if (j.scale != null) j.scales = Array.from({ length: SKIN_JUDGEMENTS.length }, () => j.scale);
+  delete j.scale;
   return e;
 }
 
@@ -1250,9 +1254,15 @@ function skinJudgements(page) {
   const sel = e.judgeSel;
   // the preview shows the first one picked in place of MAX
   page.live.judgement = sel.length ? sel[0] + 1 : null;
-  const tile = (i) => {
+  const art = (i) => {
     const g = s.hud?.judgements?.[i + 1];
     const img = g && page.live.images[g.s];
+    return img && g.w >= 2 ? img : null;
+  };
+  // the skin's art for it is an empty picture: only another picture changes anything
+  const blank = (i) => !j.hide[i] && !art(i);
+  const tile = (i) => {
+    const img = art(i);
     const on = sel.includes(i);
     return el("button", {
       class: `skin-thumb skin-judge${on ? " on" : ""}`,
@@ -1260,7 +1270,7 @@ function skinJudgements(page) {
       onclick: (ev) => skinChange(page, (x) => {
         x.judgeSel = ev.shiftKey ? (on ? x.judgeSel.filter((k) => k !== i) : [...x.judgeSel, i]) : [i];
       }),
-    }, j.hide[i] || !img || g.w < 2 ? el("span", { class: "skin-judge-none" }, "Hidden") : el("img", { src: img.src, alt: "" }),
+    }, !img ? el("span", { class: "skin-judge-none" }, j.hide[i] ? "Hidden" : "Blank") : el("img", { src: img.src, alt: "" }),
     el("span", { class: "skin-judge-name" }, SKIN_JUDGEMENTS[i]));
   };
   const all = (key, value) => sel.length > 0 && sel.every((i) => (j[key][i] ?? null) === value);
@@ -1280,8 +1290,9 @@ function skinJudgements(page) {
   const judging = (list ?? []).filter((img) => img.roles?.includes("judgement"));
   const others = (list ?? []).filter((img) => !img.roles?.includes("judgement"));
   const first = sel[0];
-  const scale = j.scale ?? 100;
-  const setScale = (v) => skinChange(page, (x) => (x.judgements.scale = v === 100 ? null : v));
+  const empty = sel.length > 0 && sel.every(blank);
+  const scale = j.scales[first] ?? 100;
+  const setScale = (v) => skinJudgeSet(page, "scales", v === 100 ? null : v);
   page.judgeFile ??= el("input", {
     type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp", hidden: true,
     onchange: (ev) => {
@@ -1291,17 +1302,17 @@ function skinJudgements(page) {
     },
   });
   return part("skin-judgements", null,
-    el("p", { class: "caption" }, "Pick a judgement to change, Shift picks more. Size goes for all of them."),
-    el("div", { class: "skin-tools" },
-      skinStepper("Size", `${scale}%`, scale <= SKIN_JUDGE_MIN, scale >= SKIN_JUDGE_MAX,
-        () => setScale(Math.max(SKIN_JUDGE_MIN, scale - SKIN_JUDGE_STEP)), () => setScale(Math.min(SKIN_JUDGE_MAX, scale + SKIN_JUDGE_STEP))),
-      scale !== 100 && el("button", { class: "link", onclick: () => setScale(100) }, "Reset")),
+    el("p", { class: "caption" }, "Pick a judgement to change, Shift picks more."),
     el("div", { class: "skin-judges" }, SKIN_JUDGEMENTS.map((_, i) => tile(i))),
     sel.length > 0 && [
-      el("div", { class: "skin-tools" },
+      !empty && el("div", { class: "skin-tools" },
         segs([[false, "Shown"], [true, "Hidden"]], hidden, (v) => skinJudgeSet(page, "hide", v || null), "Hidden shows nothing for it in game")),
       !hidden && [
-        el("div", { class: "skin-paint" },
+        !empty && el("div", { class: "skin-tools" },
+          skinStepper("Size", `${scale}%`, scale > SKIN_JUDGE_MIN, scale < SKIN_JUDGE_MAX,
+            () => setScale(Math.max(SKIN_JUDGE_MIN, scale - SKIN_JUDGE_STEP)), () => setScale(Math.min(SKIN_JUDGE_MAX, scale + SKIN_JUDGE_STEP))),
+          sel.some((i) => j.scales[i]) && el("button", { class: "link", onclick: () => setScale(100) }, "Reset")),
+        !empty && el("div", { class: "skin-paint" },
           skinWheelNode(page, "judge", j.colors[first] ?? "#ffffff", (color) => skinJudgeSet(page, "colors", color)),
           el("div", { class: "skin-swatches palette" },
             SKIN_PALETTE.map((color) => el("button", { class: "skin-swatch", style: `--swatch: ${color}`, title: color, onclick: () => skinJudgeSet(page, "colors", color) })),
