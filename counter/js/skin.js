@@ -536,6 +536,15 @@ function skinPlayerNews(news) {
   skinAway.set(!!news.open);
 }
 
+// what may change a paused preview: the pointer over it, the keys, and the page drawing again
+for (const name of ["pointermove", "pointerdown", "pointerup", "wheel", "keydown"]) {
+  addEventListener(name, () => skinWake(), { passive: true, capture: true });
+}
+
+function skinWake() {
+  if (skinPage?.live) skinPage.live.wake = true;
+}
+
 function skinPause(page) {
   page.playing = !page.playing;
   render();
@@ -569,7 +578,18 @@ function skinTick(page, live, at) {
     requestAnimationFrame((t) => skinTick(page, live, t));
     return;
   }
-  if (page.playing && !page.holdStill && live.last != null) live.now += Math.min(at - live.last, 100);
+  // a paused preview is one picture, drawn again only when something on the page moves
+  const still = !page.playing || page.holdStill;
+  if (still && !live.wake && live.last != null) {
+    live.last = at;
+    live.fpsFrom = null;
+    live.frames = 0;
+    if (page.fpsNode) page.fpsNode.textContent = "";
+    requestAnimationFrame((t) => skinTick(page, live, t));
+    return;
+  }
+  live.wake = false;
+  if (!still && live.last != null) live.now += Math.min(at - live.last, 100);
   live.last = at;
   live.frames = (live.frames ?? 0) + 1;
   live.fpsFrom ??= at;

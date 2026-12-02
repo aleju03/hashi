@@ -166,6 +166,7 @@ function home(c, host) {
 let shownView = null;
 
 function render() {
+  skinWake();
   const node = document.activeElement;
   if (heldFocus || !node || node === document.body || !app.contains(node)) return draw();
   heldFocus = node;
