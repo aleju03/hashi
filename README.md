@@ -75,7 +75,7 @@ its OD and HP, or turn on full LN, which holds every note until just before the 
 column. The new difficulty joins the map's set. To play only part of a long map, open Cut and drag
 the two ends around the part you want, or pause on a note and set an end there. That makes a
 difficulty with only those notes and the song cut to fit, which opens in osu! right away. Plays of a
-part aren't sent. On lazer only a part can be made, since lazer's own mods cover the rest.
+part aren't sent. On lazer the pencil is scissors and only cuts, since lazer's own mods cover the rest.
 
 Closing the window quits the app. The hide to tray button keeps it running in the background using
 very little memory.

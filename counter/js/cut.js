@@ -682,7 +682,8 @@ function cutFacts(c) {
 
 const CUT_TABS = [["rate", "Rate"], ["stats", "OD / HP"], ["fln", "Full LN"], ["part", "Cut"]];
 
-const cutTabs = () => CUT_TABS.filter(([t]) => !(cutLazer() && t === "rate"));
+// lazer's own mods change a map's rate, OD, HP and long notes, so there only a part is made here
+const cutTabs = () => CUT_TABS.filter(([t]) => !cutLazer() || t === "part");
 const cutTab = (c) => (cutTabs().some(([t]) => t === c.tab) ? c.tab : cutTabs()[0][0]);
 
 // the tabs beside the preview, a dot on each that changes something
@@ -708,7 +709,7 @@ function cutSettings(c, mark) {
           mark("End", "to", c.toText, "O"),
           c.picked,
           el("p", { class: "cut-hint" }, "Only the notes between the two dashed lines go in. Drag them on the map below, or pause on a note and press Here.")),
-        el("button", { class: "link cut-whole", onclick: () => cutSetPart(c, false) }, "Use the whole map again"),
+        !cutLazer() && el("button", { class: "link cut-whole", onclick: () => cutSetPart(c, false) }, "Use the whole map again"),
       ]
       : [
         el("p", { class: "caption" }, "The whole map goes into the new difficulty. Cut out a part to practice only that, with the song cut to fit."),
@@ -716,7 +717,7 @@ function cutSettings(c, mark) {
       ]),
   }[tab];
   return [
-    el("div", { class: "segs cut-tabs" }, tabs.map(([key, text]) => el("button", {
+    tabs.length > 1 && el("div", { class: "segs cut-tabs" }, tabs.map(([key, text]) => el("button", {
       class: `seg${tab === key ? " on" : ""}${changed[key] ? " changed" : ""}`,
       "aria-pressed": String(tab === key),
       onclick: () => {
@@ -730,15 +731,18 @@ function cutSettings(c, mark) {
 
 function cutCaption(c) {
   if (c.part) return `A new difficulty with only the notes between the two lines and the song cut to fit${c.rate === 1 ? "" : `, at ${rateText(c.rate)}x`}. It opens in osu!, and plays of it aren't sent to Mania Tracker.`;
-  if (cutLazer()) return "For the whole map, use Rate Adjust, Invert and Difficulty Adjust in lazer. A part can be made here.";
   if (!rateChanges(c)) return "Change the rate, OD or HP, turn on full LN, or cut out a part.";
   return `A new difficulty in this set${c.rate === 1 ? ", with the map's own song" : ", with the song at this rate"}.`;
 }
 
 function cutterView() {
   const c = cutter;
-  if (cutLazer() && c.rate !== 1) {
+  if (cutLazer() && c.map && (rateChanges(c) || !c.part)) {
+    c.part = true;
     c.rate = 1;
+    c.fln = null;
+    c.od = c.map.od;
+    c.hp = c.map.hp;
     c.changed();
   }
   const m = c.map;
@@ -757,7 +761,7 @@ function cutterView() {
   const busy = c.part ? "Cutting the song…" : c.rate === 1 ? "Making the map…" : up ? "Speeding up the song…" : "Slowing down the song…";
   return el("div", { class: "cutter" },
     el("div", { class: "head" },
-      el("p", { class: "say" }, "Change a map"),
+      el("p", { class: "say" }, cutLazer() ? "Cut a map" : "Change a map"),
       el("button", { class: "link back", onclick: closeCutter }, "Back to plays")),
     m && el("div", { class: "map" },
       el("span", { class: "title" }, m.title ?? "Unknown"),

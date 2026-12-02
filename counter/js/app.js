@@ -90,10 +90,10 @@ function home(c, host) {
         now()),
       snapshot.reader.map && el("button", {
         class: `gear${cutter ? " on" : ""}`,
-        title: "Change the selected map",
+        title: cutLazer() ? "Cut the selected map" : "Change the selected map",
         "aria-pressed": String(!!cutter),
         onclick: () => (cutter ? closeCutter() : openCutter()),
-      }, icon(MAP_EDIT)),
+      }, icon(cutLazer() ? SCISSORS : MAP_EDIT)),
       account && snapshot.reader.map && el("button", {
         class: `gear${board?.follow ? " on" : ""}`,
         title: "Leaderboard of the map selected in osu!",
