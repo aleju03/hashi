@@ -3,7 +3,6 @@
     "version": "1.1.0",
     "date": "2026-12-01",
     "changes": [
-      { "kind": "new", "text": "Grouped all map editing tools into a single page" },
       { "kind": "new", "text": "Added full LN and OD/HP changing for maps on stable" },
       { "kind": "new", "text": "Judgements can now be changed in the skin editor" },
       { "kind": "new", "text": "Skin previews show osu!'s default art for parts a skin doesn't have" },
