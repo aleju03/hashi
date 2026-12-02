@@ -238,14 +238,8 @@
   gap: 10px;
 }
 
-.ui-scale-box {
-  display: inline-flex;
-  width: 120px;
-}
-
 .ui-scale {
   width: 120px;
-  transform-origin: 0 0;
 }
 
 .ui-scale-value {

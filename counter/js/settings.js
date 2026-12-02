@@ -134,17 +134,17 @@ let uiScale = null;
 function uiScaleSetting() {
   const u = (uiScale ??= uiScaleSlider());
   if (!u.dragging) u.show(snapshot.uiScale);
-  else requestAnimationFrame(u.pin);
+  else requestAnimationFrame(u.hold);
   u.reset.disabled = slow || snapshot.uiScale === 100;
   return el("div", { class: "setting" },
     el("div", { class: "text" },
       el("span", { class: "title" }, "Size"),
       el("span", { class: "line" }, "Makes everything in this window bigger or smaller.")),
-    el("div", { class: "ui-scale-control" }, u.box, u.value, u.reset));
+    el("div", { class: "ui-scale-control" }, u.slider, u.value, u.reset));
 }
 
-// The window zooms as it's dragged. The slider is held where it was on the screen meanwhile, scaled
-// back against the zoom, so the handle stays under the pointer; it settles into the page when let go
+// The window zooms as it's dragged. The page scrolls meanwhile to keep the slider at the height it
+// was on the screen, as far as it can scroll
 function uiScaleSlider() {
   const clamp = (v) => Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Math.round(v / UI_SCALE_STEP) * UI_SCALE_STEP));
   const u = { dragging: false, sent: null };
@@ -156,18 +156,15 @@ function uiScaleSlider() {
     onchange: (ev) => action(`ui-scale/${ev.target.value}`),
   });
   u.reset = el("button", { class: "link reset", onclick: () => action("ui-scale/100") }, "Reset");
-  // keeps the slider's room in the page while the slider itself is held in place
-  u.box = el("span", { class: "ui-scale-box" }, u.slider);
   // where the slider was when the drag began, in the window's own pixels, and the window's width in them
   let held = null;
   const zoom = () => held.wide / innerWidth;
-  u.pin = () => {
-    if (!held) return u.slider.style.removeProperty("transform");
-    const z = zoom();
-    const b = u.box.getBoundingClientRect();
-    if (!b.width) return;
-    const k = held.width / z / b.width;
-    u.slider.style.transform = `translate(${held.left / z - b.left}px, ${held.top / z - b.top}px) scale(${k})`;
+  u.hold = () => {
+    const r = u.slider.getBoundingClientRect();
+    if (!held || !r.width) return;
+    const main = u.slider.closest("main");
+    const scroller = main && main.scrollHeight > main.clientHeight ? main : document.scrollingElement;
+    if (scroller) scroller.scrollTop += r.top - held.top / zoom();
   };
   u.show = (p) => {
     u.slider.value = p;
@@ -191,27 +188,21 @@ function uiScaleSlider() {
     const at = (e) => clamp(UI_SCALE_MIN + ((e.clientX * zoom() - held.left) / held.width) * (UI_SCALE_MAX - UI_SCALE_MIN));
     u.dragging = true;
     u.sent = snapshot.uiScale;
-    const move = (e) => {
-      live(at(e));
-      u.pin();
-    };
+    const move = (e) => live(at(e));
     const up = () => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", up);
-      removeEventListener("resize", u.pin);
-      removeEventListener("scroll", u.pin, true);
+      removeEventListener("resize", u.hold);
       u.dragging = false;
       held = null;
-      u.pin();
       action(`ui-scale/${u.slider.value}`);
     };
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
     addEventListener("pointercancel", up);
     // a zoom shows up as the page's width changing
-    addEventListener("resize", u.pin);
-    addEventListener("scroll", u.pin, true);
+    addEventListener("resize", u.hold);
     move(ev);
   });
   return u;
