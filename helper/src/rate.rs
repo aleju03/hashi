@@ -40,6 +40,9 @@ pub(crate) enum Gap {
     Ms(f64),
 }
 
+// how long nothing has to happen, in beats, for a full LN to take it as a break
+const BREAK_BEATS: f64 = 4.0;
+
 pub(crate) const SNAPS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
 pub(crate) const GAP_MS_MAX: f64 = 300.0;
 
@@ -234,6 +237,19 @@ pub(crate) fn full_ln(text: &str, gap: Gap) -> String {
         objects.push(Object { line: i, column, time, end });
     }
 
+    // breaks: a bar or more with nothing hit or held anywhere. A note before one stays as it is, as
+    // a column's last does, rather than held through it
+    let mut by_time: Vec<&Object> = objects.iter().collect();
+    by_time.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let mut breaks: Vec<(f64, f64)> = vec![];
+    let mut busy_until = f64::MIN;
+    for o in &by_time {
+        if busy_until > f64::MIN && o.time - busy_until >= BREAK_BEATS * beat_at(o.time) {
+            breaks.push((busy_until, o.time));
+        }
+        busy_until = busy_until.max(o.end.unwrap_or(o.time));
+    }
+
     let mut ends: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for column in 0..keys {
         let mut own: Vec<&Object> = objects.iter().filter(|o| o.column == column).collect();
@@ -241,7 +257,7 @@ pub(crate) fn full_ln(text: &str, gap: Gap) -> String {
         for pair in own.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             let room = b.time - a.time;
-            if room <= 0.0 {
+            if room <= 0.0 || breaks.iter().any(|&(from, to)| from >= a.time && to <= b.time) {
                 continue;
             }
             let less = match gap {
@@ -619,6 +635,15 @@ mod tests {
         assert!(osu.contains("CircleSize:4\n"));
         let chart = crate::beatmap::parse_chart(&format!("[General]\nMode: 3\n\n{osu}")).unwrap();
         assert_eq!(chart.notes.iter().filter(|n| n.end_time > n.time).count(), 3);
+    }
+
+    #[test]
+    fn lets_go_before_a_break() {
+        // 500 ms beats: 1000 to 3000 is a bar of nothing, 3000 to 3800 isn't
+        let map = "[Difficulty]\nCircleSize:4\n\n[TimingPoints]\n0,500,4,1,0,60,1,0\n\n[HitObjects]\n\
+            64,192,0,1,0,0:0:0:0:\n64,192,1000,1,0,0:0:0:0:\n64,192,3000,1,0,0:0:0:0:\n64,192,3800,1,0,0:0:0:0:\n";
+        let osu = full_ln(map, Gap::Snap(4.0));
+        assert!(osu.contains("64,192,0,128,0,875:0:0:0:0:\n64,192,1000,1,0,0:0:0:0:\n64,192,3000,128,0,3675:0:0:0:0:\n"), "{osu}");
     }
 
     #[test]

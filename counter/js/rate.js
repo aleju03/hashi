@@ -14,6 +14,8 @@ const rateName = (r, keep) => `${rateSuffix(r)}${r === 1 || keep ? "" : ` ${rate
 // the helper's SNAPS, as parts of a beat
 const FLN_SNAPS = [1, 2, 3, 4, 6, 8, 12, 16];
 const FLN_MS_MAX = 300;
+// the helper's BREAK_BEATS
+const FLN_BREAK_BEATS = 4;
 
 function setRate(r, value) {
   if (!Number.isFinite(value)) return render();
@@ -161,6 +163,13 @@ function flnNotes(notes, reds, fln, rate) {
     }
     return beat;
   };
+  // a bar or more with nothing hit or held anywhere is a break, and nothing is held through one
+  const breaks = [];
+  let busy = null;
+  for (const n of notes) {
+    if (busy != null && n.t - busy >= FLN_BREAK_BEATS * beatAt(n.t)) breaks.push([busy, n.t]);
+    busy = Math.max(busy ?? -Infinity, n.e ?? n.t);
+  }
   const columns = new Map();
   for (const n of notes) {
     if (!columns.has(n.c)) columns.set(n.c, []);
@@ -170,7 +179,7 @@ function flnNotes(notes, reds, fln, rate) {
   for (const list of columns.values()) {
     list.forEach((a, i) => {
       const b = list[i + 1];
-      if (!b || b.t <= a.t) return out.push(a);
+      if (!b || b.t <= a.t || breaks.some(([from, to]) => from >= a.t && to <= b.t)) return out.push(a);
       const room = b.t - a.t;
       const less = fln.snap ? beatAt(b.t) / fln.snap : fln.ms * rate;
       const end = Math.max(a.e ?? 0, Math.round(a.t + Math.max(room / 2, room - less)));
