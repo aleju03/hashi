@@ -937,6 +937,12 @@ pub async fn start(opts: Options) -> Result<Arc<Bridge>, String> {
     Ok(bridge)
 }
 
+pub const UI_SCALE: std::ops::RangeInclusive<u16> = 80..=150;
+
+fn ui_scale(settings: Option<&types::Settings>) -> u16 {
+    settings.and_then(|x| x.ui_scale).filter(|p| UI_SCALE.contains(p)).unwrap_or(100)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     #[tokio::test]
@@ -997,10 +1003,4 @@ pub(crate) mod tests {
             autostart: None,
         }
     }
-}
-
-pub const UI_SCALE: std::ops::RangeInclusive<u16> = 80..=150;
-
-fn ui_scale(settings: Option<&types::Settings>) -> u16 {
-    settings.and_then(|x| x.ui_scale).filter(|p| UI_SCALE.contains(p)).unwrap_or(100)
 }
