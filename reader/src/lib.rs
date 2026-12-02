@@ -2,6 +2,7 @@
 // LeoBlack's (github.com/LeoBlackMT/osumania_map_analyser, MIT, see LICENSE-LEOBLACK), taken from its
 // desktop shell with a Linux side added next to its Windows one
 
+pub mod etterna;
 pub mod osu;
 
 pub use osu::{spawn_osu_reader, Reader};
