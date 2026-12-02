@@ -1,0 +1,283 @@
+// Etterna set up the way an osu!mania player has the game: their skin as a noteskin, downscroll at
+// their scroll speed, the playfield where their skin puts it and their judgements. Etterna and its
+// theme keep these in files they rewrite while running, so with Etterna open the settings go in a
+// file the noteskin reads as a song loads, and it applies them the way the theme's own menu does.
+
+use std::path::{Path, PathBuf};
+
+use crate::skin_render::EtternaSkin;
+
+// the CMod that moves notes as fast as osu!'s scroll speed does: osu! crosses 402 of the screen's
+// 480ths in 11485 / speed ms whatever the hit position, a CMod moves 64 of them per beat of its BPM,
+// scaled by the notefield's zoom
+pub(crate) fn cmod(speed: f64, zoom: f64) -> f64 {
+    (402.0 / 11.485 * speed * 60.0 / (64.0 * zoom)).round()
+}
+
+pub(crate) struct Install {
+    pub root: PathBuf,
+    pub profile: PathBuf,
+    pub theme: String,
+    pub guid: String,
+}
+
+pub(crate) fn find(root: &Path) -> Result<Install, String> {
+    let prefs = std::fs::read_to_string(root.join("Save").join("Preferences.ini")).map_err(|_| "Etterna hasn't been started here yet.".to_string())?;
+    let pref = |key: &str| prefs.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(str::trim).map(str::to_string));
+    let id = pref("DefaultLocalProfileIDP1").filter(|v| !v.is_empty()).unwrap_or_else(|| "00000000".into());
+    let profile = root.join("Save").join("LocalProfiles").join(id);
+    if !profile.join("Etterna.xml").is_file() {
+        return Err("Etterna has no profile yet. Start it once, then close it.".into());
+    }
+    let xml = std::fs::read_to_string(profile.join("Etterna.xml")).unwrap_or_default();
+    let guid = xml.split_once("<Guid>").and_then(|(_, r)| r.split_once("</Guid>")).map(|(g, _)| g.trim().to_string()).unwrap_or_default();
+    if guid.is_empty() {
+        return Err("Etterna's profile isn't one this can read.".into());
+    }
+    Ok(Install { root: root.to_path_buf(), profile, theme: pref("Theme").unwrap_or_else(|| "Rebirth".into()), guid })
+}
+
+// Etterna's game for a keycount, the part of the profile its modifiers are kept under
+const GAMES: [(&str, &[usize]); 4] = [("dance", &[3, 4, 6, 8]), ("pump", &[5, 10]), ("kb7", &[7]), ("popn", &[9])];
+
+pub(crate) fn apply(at: &Install, skin: &EtternaSkin, speed: f64, running: bool) -> Result<(), String> {
+    let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0).to_string();
+    std::fs::write(skin.dir.join(PENDING), pending(at, skin, speed, &version)?).map_err(|e| e.to_string())?;
+    if running {
+        return Ok(());
+    }
+    let mods = format!("C{}", cmod(speed, skin.receptor_size / 100.0));
+    modifiers(&at.profile.join("Etterna.xml"), &at.root, &skin.name, &mods)?;
+    if at.theme == "Rebirth" {
+        player_config(&at.profile.join("Rebirth_settings").join("playerConfig.lua"), skin)?;
+        if let Some(sheet) = &skin.judgements {
+            judgement(&at.root.join("Save").join("Rebirth_settings").join("assetsConfig.lua"), &at.root, &at.guid, sheet)?;
+        }
+    }
+    std::fs::write(at.root.join("Save").join(APPLIED), &version).map_err(|e| e.to_string())
+}
+
+// what the noteskin reads as a song loads, and what it writes back under Save once it has applied it
+pub(crate) const PENDING: &str = "Hashi settings.lua";
+pub(crate) const APPLIED: &str = "Hashi applied.txt";
+
+// whether Etterna has taken the last settings written; if it closed before a song loaded, they're
+// still to be written to its files
+pub(crate) fn applied(at: &Install, skin_dir: &Path) -> bool {
+    let read = |f: PathBuf| std::fs::read_to_string(f).ok();
+    let version = read(skin_dir.join(PENDING)).and_then(|t| t.split_once("version = \"").and_then(|(_, r)| r.split_once('"')).map(|(v, _)| v.to_string()));
+    version.is_none_or(|v| read(at.root.join("Save").join(APPLIED)).is_some_and(|a| a.trim() == v))
+}
+
+// a Lua table: the speed, the size, each keycount's places and sizes in the theme, the judgements
+fn pending(at: &Install, skin: &EtternaSkin, speed: f64, version: &str) -> Result<String, String> {
+    let mut out = format!("return {{\n  version = \"{version}\",\n  cmod = {},\n  receptor_size = {},\n", cmod(speed, skin.receptor_size / 100.0), skin.receptor_size.round());
+    if let Some(sheet) = &skin.judgements {
+        let rel = sheet.strip_prefix(&at.root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+        out.push_str(&format!("  judgment = {rel:?},\n"));
+    }
+    out.push_str("  modes = {\n");
+    for l in &skin.layouts {
+        let (xy, size) = mode_values(l);
+        let list = |v: &[(&str, f64)]| v.iter().map(|(k, n)| format!("{k} = {n}")).collect::<Vec<_>>().join(", ");
+        out.push_str(&format!("    [\"{}K\"] = {{ xy = {{ {} }}, size = {{ {} }} }},\n", l.keys, list(&xy), list(&size)));
+    }
+    out.push_str("  },\n}\n");
+    Ok(out)
+}
+
+// a keycount's values in the theme's two tables: places, and sizes and gaps
+fn mode_values(l: &crate::skin_render::EtternaLayout) -> (Vec<(&'static str, f64)>, Vec<(&'static str, f64)>) {
+    let xy = vec![("NoteFieldX", l.notefield_x), ("NoteFieldY", l.notefield_y), ("JudgmentX", 0.0), ("JudgmentY", l.judgement_y), ("ComboX", 0.0), ("ComboY", l.combo_y)];
+    let mut size = vec![("NoteFieldSpacing", l.spacing), ("NoteFieldWidth", 1.0), ("NoteFieldHeight", 1.0), ("JudgmentZoom", l.judgement_zoom)];
+    if l.own_combo {
+        size.push(("ComboZoom", 0.0));
+    }
+    (xy, size)
+}
+
+// each game's modifiers: the speed, downscroll and the noteskin in place of whatever was there
+fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(xml).map_err(|e| e.to_string())?;
+    let (open, close) = ("<DefaultModifiers>", "</DefaultModifiers>");
+    let mut out = text.clone();
+    let (start, end) = match (text.find(open), text.find(close)) {
+        (Some(s), Some(e)) if e > s => (s + open.len(), e),
+        _ => {
+            let at = text.find("</GeneralData>").ok_or("Etterna's profile isn't one this can read.")?;
+            out.insert_str(at, &format!("{open}\n{close}\n"));
+            (at + open.len(), at + open.len() + 1)
+        }
+    };
+    let mut inner = out[start..end].to_string();
+    for (game, _) in GAMES {
+        let skins = noteskins(root, game);
+        let (o, c) = (format!("<{game}>"), format!("</{game}>"));
+        let old = inner.find(&o).and_then(|s| inner[s..].find(&c).map(|e| (s, s + e + c.len())));
+        let kept: Vec<String> = old
+            .map(|(s, e)| inner[s + o.len()..e - c.len()].to_string())
+            .unwrap_or_default()
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty() && !is_speed(t) && !t.eq_ignore_ascii_case("reverse") && !skins.iter().any(|n| n.eq_ignore_ascii_case(t)))
+            .collect();
+        let mut mods = vec![speed.to_string(), "Reverse".into()];
+        mods.extend(kept);
+        mods.push(noteskin.to_string());
+        let line = format!("{o}{}{c}", mods.join(", "));
+        match old {
+            Some((s, e)) => inner.replace_range(s..e, &line),
+            None => inner.push_str(&format!("{line}\n")),
+        }
+    }
+    out.replace_range(start..end, &inner);
+    write_kept(xml, &out)
+}
+
+fn is_speed(t: &str) -> bool {
+    let t = t.to_ascii_lowercase();
+    let num = |s: &str| !s.is_empty() && s.parse::<f64>().is_ok();
+    t.strip_prefix('c').is_some_and(num) || t.strip_prefix('m').is_some_and(num) || t.strip_suffix('x').is_some_and(num)
+}
+
+fn noteskins(root: &Path, game: &str) -> Vec<String> {
+    [game, "global"]
+        .iter()
+        .flat_map(|g| std::fs::read_dir(root.join("NoteSkins").join(g)).into_iter().flatten().flatten())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+// Rebirth's settings are a Lua table it wrote itself: numbers are swapped in place, per keycount
+fn player_config(file: &Path, skin: &EtternaSkin) -> Result<(), String> {
+    let mut text = std::fs::read_to_string(file).map_err(|_| "Start Etterna once with this profile, then close it.".to_string())?;
+    set_number(&mut text, 0..usize::MAX, "ReceptorSize", skin.receptor_size.round());
+    for l in &skin.layouts {
+        let mode = format!("[\"{}K\"]", l.keys);
+        let (xy, size) = mode_values(l);
+        if let Some(r) = block(&text, "GameplayXYCoordinates", &mode) {
+            for (key, v) in xy {
+                set_number(&mut text, r.clone(), key, v);
+            }
+        }
+        if let Some(r) = block(&text, "GameplaySizes", &mode) {
+            for (key, v) in size {
+                set_number(&mut text, r.clone(), key, v);
+            }
+        }
+    }
+    write_kept(file, &text)
+}
+
+// the braces of `mode`'s table inside `section`'s; Rebirth's keycount tables hold no tables
+fn block(text: &str, section: &str, mode: &str) -> Option<std::ops::Range<usize>> {
+    let s = text.find(&format!("{section}= {{"))?;
+    let m = s + text[s..].find(mode)?;
+    let open = m + text[m..].find('{')?;
+    let close = open + text[open..].find('}')?;
+    Some(open..close)
+}
+
+// `key= <number>` inside `range`, which keeps its place when the number's length changes
+fn set_number(text: &mut String, range: std::ops::Range<usize>, key: &str, value: f64) {
+    let end = range.end.min(text.len());
+    let pat = format!("{key}= ");
+    let Some(at) = text[range.start..end].find(&pat).map(|i| range.start + i + pat.len()) else { return };
+    let len = text[at..].find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(0);
+    let v = if value.fract().abs() < 1e-9 { format!("{}", value as i64) } else { format!("{value:.6}") };
+    text.replace_range(at..at + len, &v);
+}
+
+// the judgement sheet for this profile, as Rebirth's asset picker sets it: by the profile's GUID
+fn judgement(file: &Path, root: &Path, guid: &str, sheet: &Path) -> Result<(), String> {
+    let rel = sheet.strip_prefix(root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+    let entry = format!("[\"{guid}\"]= \"{rel}\"");
+    let text = std::fs::read_to_string(file).unwrap_or_else(|_| "return {\n}".into());
+    let unreadable = || "Rebirth's asset settings aren't ones this can read.".to_string();
+    let out = match text.find("judgment= {") {
+        Some(s) => {
+            let open = s + "judgment= ".len();
+            let close = open + text[open..].find('}').ok_or_else(unreadable)?;
+            let kept: Vec<&str> = text[open + 1..close]
+                .split(',')
+                .map(str::trim)
+                .filter(|e| !e.is_empty() && !e.starts_with(&format!("[\"{guid}\"]")))
+                .collect();
+            let mut entries = kept.join(", ");
+            if !entries.is_empty() {
+                entries.push_str(", ");
+            }
+            format!("{}{{{entries}{entry}}}{}", &text[..open], &text[close + 1..])
+        }
+        None => {
+            let e = text.rfind('}').ok_or_else(unreadable)?;
+            format!("{}, \n  judgment= {{{entry}}}}}{}", text[..e].trim_end(), &text[e + 1..])
+        }
+    };
+    std::fs::create_dir_all(file.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+    write_kept(file, &out)
+}
+
+// the old file stays beside it the first time, so a player can always go back to their own setup
+fn write_kept(file: &Path, text: &str) -> Result<(), String> {
+    let kept = file.with_extension(format!("{}.before-hashi", file.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    if file.is_file() && !kept.exists() {
+        std::fs::copy(file, &kept).map_err(|e| e.to_string())?;
+    }
+    let part = file.with_extension("hashi-part");
+    std::fs::write(&part, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, file).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn speed_matches_osu() {
+        // lazer's 31 at Etterna's own size, and on a notefield 1.28 times as big
+        assert_eq!(super::cmod(31.0, 1.0), 1017.0);
+        assert_eq!(super::cmod(31.0, 1.28), 795.0);
+    }
+
+    #[test]
+    fn numbers_are_swapped_in_place() {
+        let mut t = String::from("return {\n  ReceptorSize= 100, GameplaySizes= {\n    [\"4K\"]= {NoteFieldSpacing= 0, JudgmentZoom= 1}, \n    [\"5K\"]= {NoteFieldSpacing= 0}}}");
+        super::set_number(&mut t, 0..usize::MAX, "ReceptorSize", 128.0);
+        let r = super::block(&t, "GameplaySizes", "[\"4K\"]").unwrap();
+        super::set_number(&mut t, r, "NoteFieldSpacing", -2.5);
+        assert!(t.contains("ReceptorSize= 128,"));
+        assert!(t.contains("[\"4K\"]= {NoteFieldSpacing= -2.500000, JudgmentZoom= 1}"));
+        assert!(t.contains("[\"5K\"]= {NoteFieldSpacing= 0}"));
+    }
+
+    #[test]
+    fn judgement_is_set_for_the_profile() {
+        let dir = std::env::temp_dir().join(format!("hashi-ett-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Save")).unwrap();
+        let file = dir.join("Save").join("assets.lua");
+        std::fs::write(&file, "return {\n  avatar= {default= \"a.png\"}, \n  judgment= {default= \"d.png\", \n    [\"other\"]= \"o.png\", [\"me\"]= \"old.png\"}}").unwrap();
+        super::judgement(&file, &dir, "me", &dir.join("Assets").join("j.png")).unwrap();
+        let t = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(t.contains("judgment= {default= \"d.png\", [\"other\"]= \"o.png\", [\"me\"]= \"Assets/j.png\"}}"), "{t}");
+    }
+
+    // sets up the Etterna in HASHI_ETTERNA from the skin in HASHI_SKIN at scroll speed HASHI_SPEED
+    #[test]
+    #[ignore]
+    fn set_up_a_local_etterna() {
+        let root = std::path::PathBuf::from(std::env::var("HASHI_ETTERNA").unwrap());
+        let skin = std::env::var("HASHI_SKIN").unwrap();
+        let name = std::env::var("HASHI_SKIN_NAME").unwrap();
+        let speed: f64 = std::env::var("HASHI_SPEED").unwrap().parse().unwrap();
+        let at = super::find(&root).unwrap();
+        let converted = crate::skin_render::to_etterna(std::path::Path::new(&skin), &root, &name).unwrap();
+        let running = std::env::var("HASHI_RUNNING").is_ok();
+        super::apply(&at, &converted, speed, running).unwrap();
+        println!("applied {}", super::applied(&at, &converted.dir));
+        println!("receptor size {:.1}, {}", converted.receptor_size, super::cmod(speed, converted.receptor_size / 100.0));
+        for l in &converted.layouts {
+            println!("{}K x {:.2} y {:.2} spacing {:.2} judgement {:.2} combo {:.2}", l.keys, l.notefield_x, l.notefield_y, l.spacing, l.judgement_y, l.combo_y);
+        }
+    }
+}

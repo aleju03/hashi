@@ -4,6 +4,7 @@ mod autostart;
 mod beatmap;
 mod cut;
 mod dan;
+mod etterna;
 mod goals;
 mod judge;
 pub mod lazer;
