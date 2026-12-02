@@ -923,8 +923,11 @@ pub async fn start(opts: Options) -> Result<Arc<Bridge>, String> {
                     }
                 }
                 _ = five.tick() => {
-                    let b = b.clone();
-                    b.clone().spawn(async move { replays::match_replays(&b).await });
+                    let (b1, b2) = (b.clone(), b.clone());
+                    b.clone().spawn(async move { replays::match_replays(&b1).await });
+                    b.clone().spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || etterna::app::tick(&b2)).await;
+                    });
                 }
                 _ = tick.tick() => {
                     let (b1, b2) = (b.clone(), b.clone());

@@ -3,6 +3,7 @@
 // theme keep these in files they rewrite while running, so with Etterna open the settings go in a
 // file the noteskin reads as a song loads, and it applies them the way the theme's own menu does.
 
+pub(crate) mod app;
 pub(crate) mod keys;
 
 use std::collections::BTreeMap;

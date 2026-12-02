@@ -355,6 +355,13 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
         }
+        if path == "/etterna" {
+            let b = b.clone();
+            let Ok(v) = tokio::task::spawn_blocking(move || crate::etterna::app::info(&b)).await else { return empty(500) };
+            let mut res = json(200, &v);
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return res;
+        }
         if path == "/events" {
             let first = format!("retry: 2000\ndata: {}\n\n", b.snapshot());
             return stream(Some(first), b.events.subscribe(), Some(b.clone()));
@@ -495,6 +502,19 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             };
             return match tokio::task::spawn_blocking(work).await {
                 Ok(Ok(n)) => json(200, &serde_json::json!({ "fixed": n })),
+                Ok(Err(e)) => json(422, &serde_json::json!({ "error": e })),
+                Err(_) => empty(500),
+            };
+        }
+        // /etterna/apply?skin=lazer:<id>&speed=31
+        if path == "/etterna/apply" {
+            let query: Vec<(String, String)> = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+            let get = |name: &str| query.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+            let (Some(skin), Some(speed)) = (get("skin"), get("speed").and_then(|v| v.parse::<f64>().ok())) else { return empty(400) };
+            let b = b.clone();
+            let choice = crate::etterna::app::Choice { skin, speed };
+            return match tokio::task::spawn_blocking(move || crate::etterna::app::set_up(&b, &choice)).await {
+                Ok(Ok(v)) => json(200, &v),
                 Ok(Err(e)) => json(422, &serde_json::json!({ "error": e })),
                 Err(_) => empty(500),
             };

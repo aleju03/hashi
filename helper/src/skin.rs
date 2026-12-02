@@ -62,7 +62,7 @@ fn ini_name(dir: &Path) -> Option<String> {
 }
 
 // with osu! closed the reader reports nothing, stable keeps its settings in osu!.<user>.cfg
-fn cfg_text(game: &Path) -> Option<String> {
+pub(crate) fn cfg_text(game: &Path) -> Option<String> {
     let cfg = std::fs::read_dir(game)
         .ok()?
         .flatten()
@@ -74,7 +74,7 @@ fn cfg_text(game: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&std::fs::read(cfg.path()).ok()?).into_owned())
 }
 
-fn cfg_value(text: &str, key: &str) -> Option<String> {
+pub(crate) fn cfg_value(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once('=')?;
         (k.trim() == key).then(|| v.trim().to_string()).filter(|v| !v.is_empty())
@@ -202,7 +202,7 @@ pub(crate) fn lazer_skin_id(root: &Path) -> Option<uuid::Uuid> {
 
 // lazer keeps each file under its hash; the skin's folder is rebuilt from hard links, or copies
 // where links can't be made, and named for its contents so a changed skin gets a new one
-fn mirror(base: &Path, files: &Path, id: uuid::Uuid, list: &[(String, String)]) -> Option<PathBuf> {
+pub(crate) fn mirror(base: &Path, files: &Path, id: uuid::Uuid, list: &[(String, String)]) -> Option<PathBuf> {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
     for (name, hash) in list {

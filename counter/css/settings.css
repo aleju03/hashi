@@ -247,3 +247,105 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+
+.ett .lead {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--osu-f1);
+}
+
+.ett-picked {
+  margin: 6px 0 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ett-picked.none {
+  font-weight: 400;
+  color: var(--osu-f1);
+}
+
+.ett-games {
+  margin-top: 8px;
+}
+
+.ett-search {
+  display: block;
+  width: 100%;
+  margin: 8px 0 6px;
+}
+
+.ett-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+
+.ett-skin {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ett-skin:hover {
+  background: var(--osu-b4);
+}
+
+.ett-skin.on {
+  background: var(--osu-b5);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.ett-skin .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ett-skin .from {
+  font-size: 11px;
+  color: var(--osu-f1);
+}
+
+.ett-side .segs {
+  margin-top: 8px;
+}
+
+.ett-go {
+  margin: 18px 0 12px;
+}
+
+@media (min-width: 980px) {
+  .roomy .ett-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    column-gap: 48px;
+    align-items: start;
+  }
+
+  .roomy .ett-side {
+    position: sticky;
+    top: 20px;
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .roomy .ett-skins {
+    grid-column: 1;
+    grid-row: 1;
+  }
+}

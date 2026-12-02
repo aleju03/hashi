@@ -273,6 +273,7 @@ function settings(c, host, reconnect) {
             el("span", { class: "line" }, "Plays aren't sent.")),
           el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect")),
     computer.length > 0 && [el("p", { class: "group" }, "This computer"), ...computer],
+    etternaSetting(),
     el("p", { class: "group" }, "Look"),
     snapshot.showDans != null && toggle("Show dans", snapshot.showDans, "show-dans", "The dan next to a map's rating."),
     snapshot.analysis != null && toggle("Analysis", snapshot.analysis, "analysis",
@@ -299,7 +300,9 @@ function settings(c, host, reconnect) {
 
 function toggleSettings() {
   settingsOpen = !settingsOpen;
+  ettPage = null;
   if (settingsOpen) {
+    loadEtterna();
     goalsOpen = false;
     notesOpen = reportOpen = false;
     analysis = maker = null;
