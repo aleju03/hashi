@@ -3,9 +3,68 @@
 // theme keep these in files they rewrite while running, so with Etterna open the settings go in a
 // file the noteskin reads as a song loads, and it applies them the way the theme's own menu does.
 
+pub(crate) mod keys;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::skin_render::EtternaSkin;
+
+// where Etterna keeps its files: next to its program when it was installed portable, else in
+// ~/.etterna on Linux and its install folder on Windows
+pub(crate) fn locate() -> Option<PathBuf> {
+    let mut at: Vec<PathBuf> = std::env::var_os("ETTERNA_DIR").map(PathBuf::from).into_iter().collect();
+    if let Some(exe) = running_exe() {
+        at.extend(exe.ancestors().skip(1).take(2).map(Path::to_path_buf));
+    }
+    if cfg!(windows) {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        at.push(PathBuf::from(format!("{drive}\\Games\\Etterna")));
+        for v in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(p) = std::env::var_os(v) {
+                at.push(PathBuf::from(p).join("Etterna"));
+            }
+        }
+    } else if let Some(home) = std::env::var_os("HOME") {
+        at.push(PathBuf::from(home).join(".etterna"));
+    }
+    at.into_iter().find(|d| d.join("Save").join("Preferences.ini").is_file() || d.join("Save").join("LocalProfiles").is_dir())
+}
+
+pub(crate) fn running() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        return std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq Etterna.exe", "/NH", "/FO", "CSV"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"etterna.exe\""));
+    }
+    #[cfg(not(windows))]
+    running_exe().is_some()
+}
+
+#[cfg(target_os = "linux")]
+fn running_exe() -> Option<PathBuf> {
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+        let pid = e.file_name();
+        if !pid.to_string_lossy().bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let comm = std::fs::read_to_string(e.path().join("comm")).ok()?;
+        (comm.trim() == "Etterna").then(|| std::fs::read_link(e.path().join("exe")).ok()).flatten()
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running_exe() -> Option<PathBuf> {
+    None
+}
+
+pub(crate) fn noteskin_dir(root: &Path) -> PathBuf {
+    root.join("NoteSkins").join("global").join(crate::skin_render::ETTERNA_NOTESKIN)
+}
 
 // the CMod that moves notes as fast as osu!'s scroll speed does: osu! crosses 402 of the screen's
 // 480ths in 11485 / speed ms whatever the hit position, a CMod moves 64 of them per beat of its BPM,
@@ -40,11 +99,14 @@ pub(crate) fn find(root: &Path) -> Result<Install, String> {
 // Etterna's game for a keycount, the part of the profile its modifiers are kept under
 const GAMES: [(&str, &[usize]); 4] = [("dance", &[3, 4, 6, 8]), ("pump", &[5, 10]), ("kb7", &[7]), ("popn", &[9])];
 
-pub(crate) fn apply(at: &Install, skin: &EtternaSkin, speed: f64, running: bool) -> Result<(), String> {
+// Keymaps.ini is written either way: a running Etterna reads it again as it applies the rest, and
+// writes its own keys back as it closes, so a close before that has it all written again
+pub(crate) fn apply(at: &Install, skin: &EtternaSkin, speed: f64, keys: &BTreeMap<usize, Vec<Option<keys::Key>>>, running: bool) -> Result<Vec<keys::Outcome>, String> {
     let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0).to_string();
-    std::fs::write(skin.dir.join(PENDING), pending(at, skin, speed, &version)?).map_err(|e| e.to_string())?;
+    let done = if keys.is_empty() { vec![] } else { keys::write(&at.root.join("Save").join("Keymaps.ini"), keys, keys::names().as_ref())? };
+    std::fs::write(skin.dir.join(PENDING), pending(at, skin, speed, !keys.is_empty(), &version)?).map_err(|e| e.to_string())?;
     if running {
-        return Ok(());
+        return Ok(done);
     }
     let mods = format!("C{}", cmod(speed, skin.receptor_size / 100.0));
     modifiers(&at.profile.join("Etterna.xml"), &at.root, &skin.name, &mods)?;
@@ -54,7 +116,8 @@ pub(crate) fn apply(at: &Install, skin: &EtternaSkin, speed: f64, running: bool)
             judgement(&at.root.join("Save").join("Rebirth_settings").join("assetsConfig.lua"), &at.root, &at.guid, sheet)?;
         }
     }
-    std::fs::write(at.root.join("Save").join(APPLIED), &version).map_err(|e| e.to_string())
+    std::fs::write(at.root.join("Save").join(APPLIED), &version).map_err(|e| e.to_string())?;
+    Ok(done)
 }
 
 // what the noteskin reads as a song loads, and what it writes back under Save once it has applied it
@@ -70,13 +133,16 @@ pub(crate) fn applied(at: &Install, skin_dir: &Path) -> bool {
 }
 
 // a Lua table: the speed, the size, each keycount's places and sizes in the theme, the judgements
-fn pending(at: &Install, skin: &EtternaSkin, speed: f64, version: &str) -> Result<String, String> {
+fn pending(at: &Install, skin: &EtternaSkin, speed: f64, keys: bool, version: &str) -> Result<String, String> {
     let mut out = format!(
         "return {{\n  version = \"{version}\",\n  noteskin = {:?},\n  cmod = {},\n  receptor_size = {},\n",
         skin.name,
         cmod(speed, skin.receptor_size / 100.0),
         skin.receptor_size.round()
     );
+    if keys {
+        out.push_str("  keys = true,\n");
+    }
     if let Some(sheet) = &skin.judgements {
         let rel = sheet.strip_prefix(&at.root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         out.push_str(&format!("  judgment = {rel:?},\n"));
@@ -137,6 +203,14 @@ fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str) -> Result<(),
     }
     out.replace_range(start..end, &inner);
     write_kept(xml, &out)
+}
+
+// whether the profile's modifiers, as Etterna last saved them, pick the noteskin
+pub(crate) fn uses_noteskin(at: &Install) -> bool {
+    let text = std::fs::read_to_string(at.profile.join("Etterna.xml")).unwrap_or_default();
+    let mods = text.split_once("<DefaultModifiers>").and_then(|(_, r)| r.split_once("</DefaultModifiers>")).map(|(m, _)| m).unwrap_or("");
+    let name = crate::skin_render::ETTERNA_NOTESKIN;
+    mods.split(['>', '<', ',']).any(|t| t.trim().eq_ignore_ascii_case(name))
 }
 
 fn is_speed(t: &str) -> bool {
@@ -278,7 +352,8 @@ mod tests {
         let at = super::find(&root).unwrap();
         let converted = crate::skin_render::to_etterna(std::path::Path::new(&skin), &root, &name).unwrap();
         let running = std::env::var("HASHI_RUNNING").is_ok();
-        super::apply(&at, &converted, speed, running).unwrap();
+        let keys = crate::realm::Realm::open(std::fs::read(format!("{}/.local/share/osu/client.realm", std::env::var("HOME").unwrap())).unwrap()).map(|r| super::keys::from_lazer(&r)).unwrap_or_default();
+        println!("{:?}", super::apply(&at, &converted, speed, &keys, running).unwrap());
         println!("applied {}", super::applied(&at, &converted.dir));
         println!("receptor size {:.1}, {}", converted.receptor_size, super::cmod(speed, converted.receptor_size / 100.0));
         for l in &converted.layouts {

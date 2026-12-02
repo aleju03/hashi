@@ -3077,6 +3077,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-registry",
+ "x11rb",
  "zip",
 ]
 

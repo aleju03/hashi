@@ -621,6 +621,8 @@ local function apply_pending(dir)
         assetsConfig:set_dirty()
         assetsConfig:save()
     end
+    -- Hashi rewrote Keymaps.ini; Etterna keeps its keys in memory and writes them back as it closes
+    if s.keys and INPUTMAPPER then INPUTMAPPER:ReadMappingsFromDisk() end
 
     local f = RageFileUtil.CreateRageFile()
     if f:Open("/Save/Hashi applied.txt", 2) then

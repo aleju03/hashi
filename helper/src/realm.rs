@@ -180,6 +180,7 @@ impl Realm {
 
 #[derive(Clone)]
 pub(crate) enum Cell {
+    Int(i64),
     Str(Option<String>),
     Uuid(Option<uuid::Uuid>),
     Link(Option<i64>),
@@ -187,6 +188,7 @@ pub(crate) enum Cell {
 }
 
 pub(crate) enum Kind {
+    Int,
     Str,
     Uuid,
     Link,
@@ -204,6 +206,7 @@ impl Table<'_> {
                 let at = *leaf.get(1 + i)?;
                 cols.push(match kind {
                     Kind::Str => r.strings(at)?.into_iter().map(Cell::Str).collect::<Vec<_>>(),
+                    Kind::Int => r.ints(at)?.into_iter().map(Cell::Int).collect(),
                     Kind::Uuid => r.uuids(at)?.into_iter().map(Cell::Uuid).collect(),
                     Kind::Link => r.ints(at)?.into_iter().map(|v| Cell::Link(link(v))).collect(),
                     Kind::Links => r.ints(at)?.into_iter().map(|l| Some(Cell::Links(if l == 0 { vec![] } else { r.key_list(l)? }))).collect::<Option<_>>()?,
@@ -290,6 +293,44 @@ pub(crate) fn lazer_skin(realm: &Realm, id: uuid::Uuid) -> Option<LazerSkin> {
         })
         .collect();
     Some(LazerSkin { name, files })
+}
+
+// every skin lazer has, by id and name. lazer's own built-in skins have no files and aren't kept
+pub(crate) fn skins(realm: &Realm) -> Option<Vec<(uuid::Uuid, String)>> {
+    let rows = realm.table("class_Skin")?.rows(&[("ID", Kind::Uuid), ("Name", Kind::Str), ("Files", Kind::Links)])?;
+    Some(
+        rows.into_iter()
+            .filter_map(|(_, row)| match &row[..] {
+                [Cell::Uuid(Some(id)), Cell::Str(name), Cell::Links(files)] if !files.is_empty() => {
+                    Some((*id, name.clone().unwrap_or_default()))
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+// mania's key bindings: the keycount, the column and the key, which is lazer's InputKey or several
+// joined by commas
+pub(crate) fn mania_keys(realm: &Realm) -> Option<Vec<(i64, i64, String)>> {
+    let rows = realm.table("class_KeyBinding")?.rows(&[("RulesetName", Kind::Str), ("Variant", Kind::Int), ("Action", Kind::Int), ("KeyCombination", Kind::Str)])?;
+    Some(
+        rows.into_iter()
+            .filter_map(|(_, row)| match &row[..] {
+                [Cell::Str(Some(r)), Cell::Int(v), Cell::Int(a), Cell::Str(Some(k))] if r == "mania" => Some((*v, *a, k.clone())),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+// one of mania's settings, as lazer keeps it: "ScrollSpeed" is "32.0", "ScrollDirection" is "Down"
+pub(crate) fn mania_setting(realm: &Realm, key: &str) -> Option<String> {
+    let rows = realm.table("class_RulesetSetting")?.rows(&[("RulesetName", Kind::Str), ("Key", Kind::Str), ("Value", Kind::Str)])?;
+    rows.into_iter().find_map(|(_, row)| match &row[..] {
+        [Cell::Str(Some(r)), Cell::Str(Some(k)), Cell::Str(Some(v))] if r == "mania" && k == key => Some(v.clone()),
+        _ => None,
+    })
 }
 
 pub(crate) fn skin_names(realm: &Realm) -> Option<Vec<String>> {
