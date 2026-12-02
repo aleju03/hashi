@@ -40,7 +40,7 @@ pub(crate) struct Layout {
 
 // `skin` is the osu! skin's folder, `etterna` Etterna's own (the one with NoteSkins and Assets)
 pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Converted, String> {
-    let folder = folder_name(name);
+    let folder = NOTESKIN.to_string();
     let dir = etterna.join("NoteSkins").join("global").join(&folder);
     // never over a noteskin someone else made
     if dir.is_dir() && !dir.join(MARKER).is_file() {
@@ -115,18 +115,9 @@ pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Convert
     Ok(Converted { dir, name: folder, judgements, receptor_size: zoom * 100.0, layouts })
 }
 
-// Etterna lists noteskins by folder name, which has to be a plain one
-fn folder_name(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || " -_()'!.,&+".contains(c) { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let clean = clean.trim_matches('.').chars().take(60).collect::<String>().trim().to_string();
-    if clean.is_empty() { "osu! skin".into() } else { clean }
-}
+// every skin goes into the one noteskin: Etterna only lists noteskins it found as it started, so a
+// skin swapped into this one needs no restart
+pub(crate) const NOTESKIN: &str = "Hashi";
 
 // a column and the gap after it, in the skin's 480ths: what Etterna's spacing stands for
 fn pitch(p: &Profile, keys: usize) -> f64 {
@@ -603,6 +594,7 @@ local function apply_pending(dir)
     for _, level in ipairs(levels) do
         local po = ps:GetPlayerOptions(level)
         po:CMod(s.cmod)
+        if s.noteskin then po:NoteSkin(s.noteskin) end
         po:Reverse(1)
         po:Mini(2 - s.receptor_size / 50)
     end
@@ -669,7 +661,28 @@ local function watch(dir)
     end
 end
 
+-- the art on disk against the art this script came with: Hashi can swap a skin in after Etterna
+-- started and before the watcher is up, and then the first notefield reloads the noteskin itself
+local checked_at = -10
+local function stale()
+    local now = GetTimeSinceStart()
+    if now - checked_at < 2 then return nil end
+    checked_at = now
+    local blank = NOTESKIN:GetPath("Hashi", "Blank")
+    local dir = blank and blank:match("^(.*/)")
+    local art = dir and lua.ReadFile(dir .. "Hashi art.txt")
+    art = art and art:match("^%s*(.-)%s*$")
+    if art and art ~= version and art ~= HashiReloadedFor then return art end
+end
+
 ret.Load = function()
+    local ok, art = pcall(stale)
+    if ok and art then
+        HashiReloadedFor = art
+        FILEMAN:FlushDirCache("/NoteSkins/")
+        GAMESTATE:RefreshNoteSkinData()
+        return NOTESKIN:LoadActor(Var "Button", Var "Element")
+    end
     local element = string.lower(Var "Element")
     local id = column_id()
     if id and element == "receptor" and id:match("K1$") then

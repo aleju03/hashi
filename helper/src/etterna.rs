@@ -71,7 +71,12 @@ pub(crate) fn applied(at: &Install, skin_dir: &Path) -> bool {
 
 // a Lua table: the speed, the size, each keycount's places and sizes in the theme, the judgements
 fn pending(at: &Install, skin: &EtternaSkin, speed: f64, version: &str) -> Result<String, String> {
-    let mut out = format!("return {{\n  version = \"{version}\",\n  cmod = {},\n  receptor_size = {},\n", cmod(speed, skin.receptor_size / 100.0), skin.receptor_size.round());
+    let mut out = format!(
+        "return {{\n  version = \"{version}\",\n  noteskin = {:?},\n  cmod = {},\n  receptor_size = {},\n",
+        skin.name,
+        cmod(speed, skin.receptor_size / 100.0),
+        skin.receptor_size.round()
+    );
     if let Some(sheet) = &skin.judgements {
         let rel = sheet.strip_prefix(&at.root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         out.push_str(&format!("  judgment = {rel:?},\n"));
