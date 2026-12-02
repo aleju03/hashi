@@ -33,6 +33,8 @@ struct Args {
     place: Option<Place>,
     opening: bool,
     on_top: bool,
+    // the main window's zoom, 1 for none
+    zoom: f64,
     overlay: bool,
     overlay_at: Option<(f64, f64)>,
 }
@@ -64,6 +66,7 @@ fn parse(args: &[String]) -> Args {
         place,
         opening: args.iter().any(|a| a == "--opening"),
         on_top: args.iter().any(|a| a == "--on-top"),
+        zoom: value("zoom").and_then(|z| z.parse::<f64>().ok()).filter(|z| (50.0..=200.0).contains(z)).map_or(1.0, |z| z / 100.0),
         overlay: args.iter().any(|a| a == "--overlay"),
         overlay_at: value("overlay-at").and_then(|p| {
             let (x, y) = p.split_once(',')?;
@@ -172,6 +175,9 @@ fn build(app: &AppHandle, args: &Args, visible: bool) -> tauri::Result<()> {
         window = window.position(p.x, p.y).inner_size(p.width, p.height).maximized(p.maximized);
     }
     let _window = window.build()?;
+    if args.zoom != 1.0 {
+        let _ = _window.set_zoom(args.zoom);
+    }
     #[cfg(windows)]
     trim_context_menu(&_window);
     Ok(())
@@ -599,6 +605,12 @@ fn command(app: &AppHandle, line: &str) {
         "maximize" => {
             if let Some(w) = app.get_webview_window(MAIN) {
                 let _ = if w.is_maximized().unwrap_or(false) { w.unmaximize() } else { w.maximize() };
+            }
+        }
+        "zoom" => {
+            let Some(z) = rest.parse::<f64>().ok().filter(|z| (50.0..=200.0).contains(z)) else { return };
+            if let Some(w) = app.get_webview_window(MAIN) {
+                let _ = w.set_zoom(z / 100.0);
             }
         }
         "on-top" => {

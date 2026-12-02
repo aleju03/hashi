@@ -430,6 +430,7 @@ impl Bridge {
             "autostart": autostart,
             "startInTray": self.opts.tray.then(|| s.config.settings.as_ref().is_some_and(|x| x.start_in_tray)),
             "onTop": self.opts.on_window.is_some().then(|| s.config.settings.as_ref().is_some_and(|x| x.on_top)),
+            "uiScale": self.opts.on_window.is_some().then(|| ui_scale(s.config.settings.as_ref())),
             "sendPlays": !s.sends_no_plays(),
             "showDans": !s.config.settings.as_ref().is_some_and(|x| x.hide_dans),
             "analysis": s.analyzes(),
@@ -564,6 +565,18 @@ impl Bridge {
 
     pub(crate) async fn set_thumb(self: &Arc<Self>, right: bool) -> bool {
         self.st().config.settings.get_or_insert_with(Default::default).thumb_right = right;
+        let saved = self.save_config().await;
+        self.broadcast();
+        saved
+    }
+
+    pub fn ui_scale(&self) -> u16 {
+        ui_scale(self.st().config.settings.as_ref())
+    }
+
+    pub(crate) async fn set_ui_scale(self: &Arc<Self>, percent: u16) -> bool {
+        self.st().config.settings.get_or_insert_with(Default::default).ui_scale = (percent != 100).then_some(percent);
+        self.window_action(&format!("zoom {percent}"));
         let saved = self.save_config().await;
         self.broadcast();
         saved
@@ -984,4 +997,10 @@ pub(crate) mod tests {
             autostart: None,
         }
     }
+}
+
+pub const UI_SCALE: std::ops::RangeInclusive<u16> = 80..=150;
+
+fn ui_scale(settings: Option<&types::Settings>) -> u16 {
+    settings.and_then(|x| x.ui_scale).filter(|p| UI_SCALE.contains(p)).unwrap_or(100)
 }

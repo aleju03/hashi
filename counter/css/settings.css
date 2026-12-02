@@ -231,3 +231,25 @@
   color: #fff;
   box-shadow: 0 0 0 2px var(--accent);
 }
+
+.ui-scale-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ui-scale-box {
+  display: inline-flex;
+  width: 120px;
+}
+
+.ui-scale {
+  width: 120px;
+  transform-origin: 0 0;
+}
+
+.ui-scale-value {
+  min-width: 38px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}

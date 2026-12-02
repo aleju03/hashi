@@ -124,6 +124,99 @@ function update() {
 
 let settingsOpen = false;
 
+const UI_SCALE_MIN = 80;
+const UI_SCALE_MAX = 150;
+
+const UI_SCALE_STEP = 5;
+// kept across redraws, so one mid-drag doesn't drop it
+let uiScale = null;
+
+function uiScaleSetting() {
+  const u = (uiScale ??= uiScaleSlider());
+  if (!u.dragging) u.show(snapshot.uiScale);
+  else requestAnimationFrame(u.pin);
+  u.reset.disabled = slow || snapshot.uiScale === 100;
+  return el("div", { class: "setting" },
+    el("div", { class: "text" },
+      el("span", { class: "title" }, "Size"),
+      el("span", { class: "line" }, "Makes everything in this window bigger or smaller.")),
+    el("div", { class: "ui-scale-control" }, u.box, u.value, u.reset));
+}
+
+// The window zooms as it's dragged. The slider is held where it was on the screen meanwhile, scaled
+// back against the zoom, so the handle stays under the pointer; it settles into the page when let go
+function uiScaleSlider() {
+  const clamp = (v) => Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Math.round(v / UI_SCALE_STEP) * UI_SCALE_STEP));
+  const u = { dragging: false, sent: null };
+  u.value = el("b", { class: "ui-scale-value" });
+  u.slider = el("input", {
+    type: "range", class: "skin-seek-bar ui-scale", min: UI_SCALE_MIN, max: UI_SCALE_MAX, step: UI_SCALE_STEP, "aria-label": "Size",
+    // the arrow keys
+    oninput: (ev) => live(Number(ev.target.value)),
+    onchange: (ev) => action(`ui-scale/${ev.target.value}`),
+  });
+  u.reset = el("button", { class: "link reset", onclick: () => action("ui-scale/100") }, "Reset");
+  // keeps the slider's room in the page while the slider itself is held in place
+  u.box = el("span", { class: "ui-scale-box" }, u.slider);
+  // where the slider was when the drag began, in the window's own pixels, and the window's width in them
+  let held = null;
+  const zoom = () => held.wide / innerWidth;
+  u.pin = () => {
+    if (!held) return u.slider.style.removeProperty("transform");
+    const z = zoom();
+    const b = u.box.getBoundingClientRect();
+    if (!b.width) return;
+    const k = held.width / z / b.width;
+    u.slider.style.transform = `translate(${held.left / z - b.left}px, ${held.top / z - b.top}px) scale(${k})`;
+  };
+  u.show = (p) => {
+    u.slider.value = p;
+    u.value.textContent = `${p}%`;
+    u.slider.style.setProperty("--at", `${((p - UI_SCALE_MIN) / (UI_SCALE_MAX - UI_SCALE_MIN)) * 100}%`);
+  };
+  const live = (p) => {
+    u.show(p);
+    if (p === u.sent) return;
+    u.sent = p;
+    fetch(`${BRIDGE}/ui-scale-live/${p}`, { method: "POST" }).catch(() => {});
+  };
+  u.slider.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    u.slider.focus();
+    const z0 = snapshot.uiScale / 100;
+    // the window's width in its own pixels stays as it is, so the zoom now is that over the page's width
+    const r = u.slider.getBoundingClientRect();
+    held = { wide: innerWidth * z0, left: r.left * z0, top: r.top * z0, width: r.width * z0 };
+    const at = (e) => clamp(UI_SCALE_MIN + ((e.clientX * zoom() - held.left) / held.width) * (UI_SCALE_MAX - UI_SCALE_MIN));
+    u.dragging = true;
+    u.sent = snapshot.uiScale;
+    const move = (e) => {
+      live(at(e));
+      u.pin();
+    };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      removeEventListener("resize", u.pin);
+      removeEventListener("scroll", u.pin, true);
+      u.dragging = false;
+      held = null;
+      u.pin();
+      action(`ui-scale/${u.slider.value}`);
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+    // a zoom shows up as the page's width changing
+    addEventListener("resize", u.pin);
+    addEventListener("scroll", u.pin, true);
+    move(ev);
+  });
+  return u;
+}
+
 function toggle(title, on, path, note, cls = "") {
   return el("div", { class: `setting${cls}` },
     el("div", { class: "text" },
@@ -164,6 +257,7 @@ function settings(c, host, reconnect) {
     snapshot.autostart != null && toggle("Open Hashi on startup", snapshot.autostart, "autostart"),
     snapshot.startInTray != null && toggle("Start in the tray", snapshot.startInTray, "start-in-tray"),
     snapshot.onTop != null && toggle("Always on top", snapshot.onTop, "on-top", "The window stays above other windows."),
+    snapshot.uiScale != null && uiScaleSetting(),
   ].filter(Boolean);
   return el("div", { class: "settings" },
     el("div", { class: "head" },

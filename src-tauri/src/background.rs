@@ -264,6 +264,9 @@ fn open(opening: bool, overlay: bool) {
     if bridge.on_top() {
         cmd.arg("--on-top");
     }
+    if bridge.ui_scale() != 100 {
+        cmd.arg(format!("--zoom={}", bridge.ui_scale()));
+    }
     if let Some(place) = &w.place {
         cmd.arg(format!("--place={place}"));
     }

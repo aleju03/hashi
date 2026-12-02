@@ -69,6 +69,9 @@ pub struct Settings {
     pub hide_analysis: bool,
     #[serde(default, rename = "onTop", skip_serializing_if = "std::ops::Not::not")]
     pub on_top: bool,
+    // how big the window draws everything, in percent. unset is 100
+    #[serde(default, rename = "uiScale", skip_serializing_if = "Option::is_none")]
+    pub ui_scale: Option<u16>,
     // chose to go on without connecting, so it opens on the plays and not the connect screen
     #[serde(default, rename = "skipConnect", skip_serializing_if = "std::ops::Not::not")]
     pub skip_connect: bool,

@@ -613,6 +613,18 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             let ok = b.set_thumb(path == "/thumb/right").await;
             return saved(b, ok);
         }
+        // /ui-scale-live/125: the window zoomed while the slider's dragged, kept once it's let go
+        if let Some(p) = path.strip_prefix("/ui-scale-live/") {
+            let Some(percent) = p.parse::<u16>().ok().filter(|p| crate::UI_SCALE.contains(p)) else { return empty(400) };
+            b.window_action(&format!("zoom {percent}"));
+            return empty(204);
+        }
+        // /ui-scale/125, in percent
+        if let Some(p) = path.strip_prefix("/ui-scale/") {
+            let Some(percent) = p.parse::<u16>().ok().filter(|p| crate::UI_SCALE.contains(p)) else { return empty(400) };
+            let ok = b.set_ui_scale(percent).await;
+            return saved(b, ok);
+        }
         if path == "/on-top/on" || path == "/on-top/off" {
             let ok = b.set_on_top(path == "/on-top/on").await;
             return saved(b, ok);
