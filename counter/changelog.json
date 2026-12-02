@@ -3,10 +3,12 @@
     "version": "1.1.0",
     "date": "2026-12-01",
     "changes": [
-      { "kind": "new", "text": "Changing a map is now one page, with full LN, OD and HP" },
-      { "kind": "new", "text": "Improved skin editor" },
-      { "kind": "new", "text": "Added a size setting for the window" },
-      { "kind": "fixed", "text": "Some stable plays skipped as Auto or Relax" },
+      { "kind": "new", "text": "Grouped all map editing tools into a single page" },
+      { "kind": "new", "text": "Added full LN and OD/HP changing for maps on stable" },
+      { "kind": "new", "text": "Judgements can now be changed in the skin editor" },
+      { "kind": "new", "text": "Skin previews show osu!'s default art for parts a skin doesn't have" },
+      { "kind": "new", "text": "Added a UI Scale setting" },
+      { "kind": "fixed", "text": "Stable plays sometimes skipped because their mods were misread" },
       { "kind": "fixed", "text": "Stable converts not being sent" }
     ]
   },
