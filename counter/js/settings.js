@@ -220,7 +220,6 @@ function toggleSettings() {
     analysis = maker = null;
     dropTrainer();
     dropCutter();
-    rater = null;
     skinPage = profilePage = null;
     board = null;
     clearTimeout(boardTimer);

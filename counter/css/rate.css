@@ -1,61 +1,4 @@
-.rater {
-  padding: 22px 4px 0;
-}
 
-.rater > .head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.rater > .head .link {
-  font-size: 12px;
-  color: var(--osu-f1);
-}
-
-.rater > .head .link:hover {
-  color: #fff;
-}
-
-.rater .map {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  margin-bottom: 16px;
-}
-
-.rater .map .title, .rater .map .artist {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.rater .map .title {
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.25;
-}
-
-.rater .map .artist {
-  font-size: 12px;
-  color: var(--osu-f1);
-}
-
-.rater .map .facts {
-  margin-top: 3px;
-}
-
-.rater > .doing {
-  display: flex;
-  justify-content: center;
-  margin: 48px 0 0;
-  color: var(--osu-f1);
-}
-
-.rate-change {
-  margin-bottom: 18px;
-}
 
 .rate-dial {
   display: block;
@@ -98,7 +41,7 @@
 
 .dial-name {
   fill: var(--osu-f1);
-  font-size: 11px;
+  font-size: 17px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -213,25 +156,22 @@
 }
 
 .rate-facts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px 32px;
-  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 14px 22px;
+  margin: 4px 0 18px;
 }
 
 .rate-fact.stale b, .rate-fact.stale .rate-was {
   opacity: 0.4;
 }
 
-
-
 .rate-fact {
   display: grid;
   grid-template-columns: auto auto auto;
   align-items: baseline;
   column-gap: 6px;
-  font-size: 13px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -244,6 +184,11 @@
 
 .rate-was, .rate-arrow {
   color: var(--osu-f1);
+}
+
+.fln-snap {
+  display: inline-grid;
+  place-items: center;
 }
 
 .rate-input {
@@ -259,20 +204,20 @@
   text-align: center;
 }
 
-.rate-controls .maker-field {
+.cut-side .maker-field {
   display: flex;
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
 }
 
-.rate-controls .maker-control {
+.cut-side .maker-control {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 10px;
 }
 
-.rate-controls .maker-label {
+.cut-side .maker-label {
   width: 48px;
   flex-shrink: 0;
   font-size: 12px;
@@ -280,62 +225,52 @@
   color: var(--osu-f1);
 }
 
-.rate-controls .caption {
-  margin: 4px 0 12px;
+.od-windows {
+  max-width: 340px;
+  margin: -2px 0 14px;
 }
 
-.rate-controls .status {
-  margin-top: 12px;
+.od-windows svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
 }
 
-@media (min-width: 980px) {
-  .roomy .rater {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
-    grid-template-areas: "head head" "map controls" "change controls" "note controls" ". controls";
-    grid-template-rows: auto auto auto auto 1fr;
-    column-gap: 56px;
-    align-items: start;
-  }
+.od-bars {
+  filter: url(#ink2);
+}
 
-  .roomy .rater > .head {
-    grid-area: head;
-    margin-bottom: 18px;
-  }
+.od-own {
+  fill: none;
+  stroke: var(--osu-f1);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
 
-  .roomy .rater > .map {
-    grid-area: map;
-  }
+.od-now {
+  fill: var(--osu-b5);
+}
 
-  .roomy .rater .map .title {
-    font-size: 22px;
-  }
+.od-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--osu-f1);
+  font-variant-numeric: tabular-nums;
+}
 
-  .roomy .rater .map .artist {
-    font-size: 14px;
-  }
+.od-legend i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 2px;
+}
 
-  .roomy .rater > .doing, .roomy .rater > .status {
-    grid-area: note;
-  }
-
-  .roomy .rate-change {
-    grid-area: change;
-    max-width: 620px;
-    margin-top: 10px;
-  }
-
-  .roomy .rate-facts {
-    gap: 64px;
-    margin-top: 18px;
-  }
-
-  .roomy .rate-fact {
-    font-size: 16px;
-  }
-
-  .roomy .rate-controls {
-    grid-area: controls;
-    padding-top: 4px;
-  }
+.od-legend b {
+  color: #fff;
 }

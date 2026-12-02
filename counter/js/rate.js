@@ -1,9 +1,9 @@
-let rater = null;
 // the helper's SLOWEST and FASTEST
 const RATE_MIN = 0.5;
 const RATE_MAX = 2;
 const RATE_STEP = 0.05;
-const GAUGE = `<path d="M1 8a4 4 0 1 1 8 0"/><path d="M5 8 7 5" stroke-linecap="round"/>`;
+// a note column being drawn in, for the page that changes a map
+const MAP_EDIT = `<path d="M1.5 .5v9M5 .5v4"/><rect x=".5" y="6" width="2" height="1.2" rx=".4" fill="currentColor" stroke="none"/><path d="M4.4 9.5l.4-1.8 3.6-3.6 1.4 1.4-3.6 3.6z" stroke-linejoin="round"/>`;
 
 const rateText = (r) => String(Number(r.toFixed(2)));
 const rateClamp = (r) => Math.min(RATE_MAX, Math.max(RATE_MIN, Math.round(r * 100) / 100));
@@ -11,57 +11,9 @@ const rateMod = (r, keep) => (r > 1 ? (keep ? "DT" : "NC") : (keep ? "HT" : "DC"
 // what the helper adds to the difficulty's name
 const rateSuffix = (r) => (r === 1 ? "" : ` ${rateText(r)}x`);
 const rateName = (r, keep) => `${rateSuffix(r)}${r === 1 || keep ? "" : ` ${rateMod(r, keep)}`}`;
-const newRater = () => ({
-  map: null, loading: true, error: null, busy: false, made: [], own: [], makeError: null,
-  rate: 1,
-  keep: true,
-  asked: snapshot.reader.map?.md5,
-});
-
-function openRater() {
-  settingsOpen = goalsOpen = notesOpen = reportOpen = false;
-  analysis = maker = null;
-  dropTrainer();
-  dropCutter();
-  skinPage = profilePage = null;
-  board = null;
-  clearTimeout(boardTimer);
-  const r = (rater = newRater());
-  render();
-  loadRater(r);
-}
-
-function closeRater() {
-  rater = null;
-  render();
-}
-
-// a map change loads into a new page behind the shown one
-async function loadRater(r) {
-  const next = r.loading ? r : newRater();
-  const asked = (r.asked = next.asked);
-  try {
-    const res = await fetch(`${BRIDGE}/rate/map`);
-    const map = await res.json();
-    if (!res.ok) throw new Error(map.error);
-    next.map = map;
-  } catch (e) {
-    next.error = e.message || "Couldn't reach Hashi's helper.";
-  }
-  next.loading = false;
-  if (rater !== r || r.asked !== asked) return;
-  if (r.busy) return void (r.asked = null);
-  rater = next;
-  render();
-}
-
-// picking a rate made here in osu! keeps the page on the map it came from
-function raterFollow() {
-  const r = rater;
-  const md5 = snapshot.reader.map?.md5;
-  if (!r || r.loading || r.busy || !md5 || md5 === r.asked || r.own.includes(md5)) return;
-  loadRater(r);
-}
+// the helper's SNAPS, as parts of a beat
+const FLN_SNAPS = [1, 2, 3, 4, 6, 8, 12, 16];
+const FLN_MS_MAX = 300;
 
 function setRate(r, value) {
   if (!Number.isFinite(value)) return render();
@@ -71,27 +23,12 @@ function setRate(r, value) {
   render();
 }
 
-async function makeRate(r) {
-  if (r.busy || !r.map || r.rate === 1) return;
-  r.busy = true;
-  r.makeError = null;
-  render();
-  try {
-    const q = new URLSearchParams({ rate: r.rate, pitch: r.keep ? "keep" : "change" });
-    const res = await fetch(`${BRIDGE}/rate/${r.map.md5}?${q}`, { method: "POST" });
-    const body = await res.json().catch(() => ({}));
-    if (rater !== r) return;
-    if (res.ok) {
-      r.made = [...r.made.filter((v) => v !== body.version), body.version];
-      r.own.push(body.md5);
-    } else r.makeError = body.error ?? "Couldn't make the map.";
-  } catch {
-    if (rater === r) r.makeError = "Lost Hashi's helper.";
-  }
-  if (rater !== r) return;
-  r.busy = false;
-  render();
-}
+const statText = (v) => String(Math.round(v * 10) / 10);
+const odChanged = (r) => r.map && r.od !== r.map.od;
+const hpChanged = (r) => r.map && r.hp !== r.map.hp;
+const rateChanges = (r) => r.rate !== 1 || r.fln != null || odChanged(r) || hpChanged(r);
+// what the helper adds to the difficulty's name
+const changesName = (r) => `${rateName(r.rate, r.keep)}${r.fln ? " FLN" : ""}${odChanged(r) ? ` OD${statText(r.od)}` : ""}${hpChanged(r) ? ` HP${statText(r.hp)}` : ""}`;
 
 // kept across redraws, which would throw away what's typed
 function rateField(r) {
@@ -115,7 +52,7 @@ function rateStep(r, by) {
   setRate(r, next * RATE_STEP);
 }
 
-// r is the rate page or the cut page, both keep rate, keep and field
+// r keeps rate, keep and field
 function rateStepper(r) {
   return el("div", { class: "segs" },
     el("button", { class: "seg", disabled: r.rate <= RATE_MIN, "aria-label": "Slower", onclick: () => rateStep(r, -1) }, "−"),
@@ -124,12 +61,153 @@ function rateStepper(r) {
 }
 
 function pitchSegs(r) {
-  const up = r.rate > 1;
+  const up = r.rate >= 1;
   return segs([[true, up ? "DT" : "HT"], [false, up ? "NC" : "DC"]], r.keep, (keep) => {
     r.keep = keep;
     r.changed?.();
     render();
   }, up ? "DT keeps the song's pitch, NC raises it" : "HT keeps the song's pitch, DC lowers it");
+}
+
+// a number typed or stepped, kept across redraws like the rate's. `get` and `set` are the value
+function numberStepper(r, key, { label, min, max, step, get, set, text = statText }) {
+  const fields = (r.fields ??= {});
+  const field = (fields[key] ??= el("input", {
+    class: "rate-input", type: "text", inputmode: "decimal", spellcheck: "false", "aria-label": label,
+    onchange: () => {
+      const v = Number(field.value.replace(",", "."));
+      if (Number.isFinite(v)) set(Math.min(max, Math.max(min, v)));
+      render();
+    },
+    onkeydown: (ev) => {
+      if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") return;
+      ev.preventDefault();
+      set(Math.min(max, Math.max(min, get() + (ev.key === "ArrowUp" ? step : -step))));
+      render();
+    },
+  }));
+  if (!hasFocus(field)) field.value = text(get());
+  // to the next whole step, as the rate does
+  const by = (dir) => {
+    const steps = get() / step;
+    const next = (dir > 0 ? Math.floor(steps + 1e-6) + 1 : Math.ceil(steps - 1e-6) - 1) * step;
+    set(Math.min(max, Math.max(min, Math.round(next * 100) / 100)));
+    render();
+  };
+  return el("div", { class: "segs" },
+    el("button", { class: "seg", disabled: get() <= min, "aria-label": `Lower ${label}`, onclick: () => by(-1) }, "−"),
+    field,
+    el("button", { class: "seg", disabled: get() >= max, "aria-label": `Higher ${label}`, onclick: () => by(1) }, "+"));
+}
+
+function statStepper(r, key, label) {
+  return numberStepper(r, key, {
+    label, min: 0, max: 10, step: 0.5,
+    get: () => r[key],
+    set: (v) => {
+      r[key] = Math.round(v * 10) / 10;
+      r.made = r.makeError = null;
+    },
+  });
+}
+
+function flnControls(r) {
+  const on = r.fln != null;
+  const pick = (fln) => {
+    r.fln = fln;
+    r.made = r.makeError = null;
+    render();
+  };
+  // ms starts on what a 1/4 snap is at the map's tempo
+  const quarter = () => Math.min(FLN_MS_MAX, Math.round(60000 / (r.map?.bpm || 120) / 4));
+  return [
+    segs([[false, "Off"], [true, "On"]], on, (v) => pick(v ? { snap: 4 } : null), "Every note held until just before the next in its column"),
+    on && segs([["snap", "Snap"], ["ms", "ms"]], r.fln.snap ? "snap" : "ms", (kind) => pick(kind === "snap" ? { snap: 4 } : { ms: quarter() }), "How the gap before the next note is measured"),
+  ];
+}
+
+function flnGap(r) {
+  if (r.fln?.snap) {
+    // + is a longer gap, as it is in ms: 1/4 to 1/3
+    const i = FLN_SNAPS.indexOf(r.fln.snap);
+    const go = (j) => {
+      r.fln = { snap: FLN_SNAPS[j] };
+      r.made = null;
+      render();
+    };
+    return el("div", { class: "segs", title: "The gap, as a part of a beat" },
+      el("button", { class: "seg", disabled: i >= FLN_SNAPS.length - 1, "aria-label": "Shorter gap", onclick: () => go(i + 1) }, "−"),
+      el("span", { class: "rate-input fln-snap" }, `1/${r.fln.snap}`),
+      el("button", { class: "seg", disabled: i <= 0, "aria-label": "Longer gap", onclick: () => go(i - 1) }, "+"));
+  }
+  return numberStepper(r, "gapMs", {
+    label: "Gap in ms", min: 0, max: FLN_MS_MAX, step: 5, text: (v) => String(Math.round(v)),
+    get: () => r.fln.ms,
+    set: (v) => {
+      r.fln = { ms: Math.round(v) };
+      r.made = null;
+    },
+  });
+}
+
+// The helper's full_ln on the page's notes ({ c, t, e } in map ms), for the preview: each held until
+// the gap before the next in its column, at least half way there. A gap in ms is the game's, at the rate
+function flnNotes(notes, reds, fln, rate) {
+  const beatAt = (t) => {
+    let beat = reds[0]?.[1] ?? 500;
+    for (const [time, b] of reds) {
+      if (time > t) break;
+      beat = b;
+    }
+    return beat;
+  };
+  const columns = new Map();
+  for (const n of notes) {
+    if (!columns.has(n.c)) columns.set(n.c, []);
+    columns.get(n.c).push(n);
+  }
+  const out = [];
+  for (const list of columns.values()) {
+    list.forEach((a, i) => {
+      const b = list[i + 1];
+      if (!b || b.t <= a.t) return out.push(a);
+      const room = b.t - a.t;
+      const less = fln.snap ? beatAt(b.t) / fln.snap : fln.ms * rate;
+      const end = Math.max(a.e ?? 0, Math.round(a.t + Math.max(room / 2, room - less)));
+      out.push(end > a.t ? { ...a, e: end } : a);
+    });
+  }
+  return out.sort((x, y) => x.t - y.t);
+}
+
+// osu!mania's hit windows either side of a note at an OD, widest first
+const OD_WINDOWS = [["50", 151, "#8f86b8"], ["100", 127, "#5fa8ff"], ["200", 97, "#7bd389"], ["300", 64, "#ffd166"], ["MAX", 16, "#f4f1ff"]];
+// stable keeps MAX at 16 ms whatever the OD, lazer narrows it from 22.4 at OD 0 through 19.4 at 5 to 13.9 at 10
+function odWindow(base, od, name) {
+  if (name !== "MAX") return Math.max(0, Math.floor(base - 3 * od));
+  if (snapshot.reader.client !== "lazer") return base;
+  return Math.floor(od <= 5 ? 22.4 - 0.6 * od : 19.4 - 1.1 * (od - 5));
+}
+const OD_BAR_W = 320;
+const OD_BAR_H = 16;
+const OD_MS_MAX = 151;
+
+// each window as a bar out from the note's moment, the map's own outlined when the OD's changed
+function odWindows(r) {
+  const half = OD_BAR_W / 2;
+  const x = (ms) => (ms / OD_MS_MAX) * half;
+  const bars = OD_WINDOWS.map(([name, base, color]) => {
+    const w = x(odWindow(base, r.od, name));
+    return svg("rect", { x: half - w, y: 2, width: w * 2, height: OD_BAR_H, rx: 3, fill: color });
+  });
+  const own = odChanged(r) ? OD_WINDOWS.slice(0, 4).map(([name, base]) => {
+    const w = x(odWindow(base, r.map.od, name));
+    return svg("rect", { class: "od-own", x: half - w, y: 0.5, width: w * 2, height: OD_BAR_H + 3, rx: 4 });
+  }) : [];
+  return el("div", { class: "od-windows" },
+    svg("svg", { viewBox: `0 0 ${OD_BAR_W} ${OD_BAR_H + 4}`, "aria-hidden": "true" }, svg("g", { class: "od-bars" }, bars), own, svg("rect", { class: "od-now", x: half - 0.75, y: 0, width: 1.5, height: OD_BAR_H + 4 })),
+    el("div", { class: "od-legend" }, [...OD_WINDOWS].reverse().map(([name, base, color]) => el("span", {},
+      el("i", { style: `background: ${color}` }), name, " ", el("b", {}, `±${odWindow(base, r.od, name)}`)))));
 }
 
 // 1x points straight up, an octave either way is DIAL_TURN degrees
@@ -248,7 +326,7 @@ function rateDialEvents(r, node) {
     ev.preventDefault();
     // on the window: every step redraws the page, which would drop a capture
     const move = (e) => {
-      if (rater !== r || !e.buttons) return up();
+      if (!r.dial.node.isConnected || !e.buttons) return up();
       const next = rateClamp(Math.round(rateAt(e) / RATE_STEP) * RATE_STEP);
       if (next !== r.rate) setRate(r, next);
     };
@@ -282,7 +360,7 @@ function rateDanAt(r, rate, wait) {
       data.keys = r.map.keys;
       await drawnBadges(data);
       r.dans.set(rate, data);
-      if (rater === r) render();
+      render();
     };
     if (wait) {
       // the rate passed over on the way never loads, so it's asked for again if it comes back
@@ -317,47 +395,4 @@ function rateDanFacts(r) {
       el("span", { class: "rate-arrow", "aria-hidden": "true" }, "→"),
       el("b", {}, badge(now))),
   ];
-}
-
-function raterView() {
-  const r = rater;
-  const m = r.map;
-  const up = r.rate > 1;
-  const version = `${m?.version ?? ""}${rateName(r.rate, r.keep)}`.trim();
-  const field = (label, ...control) => el("div", { class: "maker-field" }, el("span", { class: "maker-label" }, label), el("div", { class: "maker-control" }, control));
-  const fact = (label, before, after) => el("div", { class: "rate-fact" },
-    el("span", { class: "rate-fact-label" }, label),
-    el("span", { class: "rate-was" }, before),
-    el("span", { class: "rate-arrow", "aria-hidden": "true" }, "→"),
-    el("b", {}, after));
-  const bpm = (x) => String(Math.round(x * 10) / 10);
-  return el("div", { class: "rater" },
-    el("div", { class: "head" },
-      el("p", { class: "say" }, "Change the rate"),
-      el("button", { class: "link back", onclick: closeRater }, "Back to plays")),
-    m && el("div", { class: "map" },
-      el("span", { class: "title" }, m.title ?? "Unknown"),
-      m.artist && el("span", { class: "artist" }, m.artist),
-      el("div", { class: "facts" },
-        el("span", {}, diffName(m.keys, m.version)),
-        el("span", {}, `${m.notes} notes`))),
-    r.loading && el("p", { class: "doing" }, el("i", { class: "spinner", style: `animation-delay: -${Date.now() % SPIN_MS}ms` }), "Reading the map"),
-    r.error && el("p", { class: "status bad" }, r.error),
-    m && [
-      el("div", { class: "rate-change" },
-        rateDial(r),
-        el("div", { class: "rate-facts" },
-          fact("BPM", bpm(m.bpm), bpm(m.bpm * r.rate)),
-          fact("Length", clock(m.length / 1000), clock(m.length / 1000 / r.rate)),
-          rateDanFacts(r))),
-      el("div", { class: "rate-controls" },
-        field("Rate", rateStepper(r), r.rate !== 1 && pitchSegs(r)),
-        el("p", { class: "caption" },
-          r.rate === 1 ? "Pick a rate other than 1x." : `A new difficulty in this set, “${version}”, with the whole map and its song at this rate.`),
-        el("button", { class: "primary maker-go", disabled: r.busy || r.rate === 1, onclick: () => makeRate(r) },
-          r.busy ? (up ? "Speeding up the song…" : "Slowing down the song…") : "Make it"),
-        r.makeError && el("p", { class: "status bad" }, r.makeError),
-        r.made.length > 0 && el("p", { class: "status good" }, `Added to the set as “${r.made[r.made.length - 1]}”.`),
-        r.made.length > 1 && el("p", { class: "caption" }, `Also made: ${r.made.slice(0, -1).join(", ")}.`)),
-    ]);
 }

@@ -17,7 +17,6 @@ function openSkin(from = null) {
   analysis = maker = null;
   dropTrainer();
   dropCutter();
-  rater = null;
   board = null;
   clearTimeout(boardTimer);
   const keys = Math.round((from ? from.keys : null) ?? snapshot.reader.map?.keys ?? snapshot.plays[0]?.play.keys ?? 4);

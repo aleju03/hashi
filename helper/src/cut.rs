@@ -89,13 +89,21 @@ pub(crate) async fn map(b: &Arc<Bridge>) -> (u16, Value) {
         Err(e) => return e,
     };
     let meta = |k: &str| general_value(&s.text, k);
+    let difficulty = |k: &str| crate::rate::difficulty_value(&s.text, k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
     let notes: Vec<Value> = s.chart.notes.iter().map(|n| json!([n.column, n.time, if n.is_hold { json!(n.end_time) } else { Value::Null }])).collect();
+    let length = s.chart.notes.iter().map(|n| n.end_time.max(n.time)).fold(0.0, f64::max);
+    let beat = crate::practice::longest_beat(s.chart.timing_points.iter().map(|p| (p.time, p.beat_length)), length);
+    // red lines, for where a full LN lets go
+    let reds: Vec<Value> = points(&s.text).iter().filter(|p| p.red).map(|p| json!([p.time, p.beat])).collect();
     (
         200,
         json!({
             "md5": s.md5,
             "keys": s.chart.keys,
-            "od": s.chart.od,
+            "od": difficulty("OverallDifficulty").unwrap_or(s.chart.od),
+            "hp": difficulty("HPDrainRate").unwrap_or(5.0),
+            "bpm": (60000.0 / beat * 100.0).round() / 100.0,
+            "reds": reds,
             "artist": meta("Artist"),
             "title": meta("Title"),
             "version": meta("Version"),
@@ -137,12 +145,13 @@ pub(crate) async fn song(md5: &str, speed: f64) -> Option<Vec<u8>> {
 }
 
 // from and to are map ms, notes whose heads fall between them are kept
-pub(crate) async fn make(b: &Arc<Bridge>, md5: &str, from: f64, to: f64, name: Option<String>, speed: f64, keep_pitch: bool) -> (u16, Value) {
+pub(crate) async fn make(b: &Arc<Bridge>, md5: &str, from: f64, to: f64, name: Option<String>, c: crate::rate::Changes) -> (u16, Value) {
     let Some(src) = source(md5) else { return (404, json!({ "error": "This map isn't open here anymore. Open it again." })) };
     if !(from.is_finite() && to.is_finite() && from >= 0.0 && to - from >= SHORTEST_MS) {
         return (400, json!({ "error": "Pick a stretch at least a second long." }));
     }
-    let Some(speed) = crate::rate::checked(speed) else { return (400, json!({ "error": crate::rate::RANGE_ERROR })) };
+    let Some(speed) = crate::rate::checked(c.rate) else { return (400, json!({ "error": crate::rate::RANGE_ERROR })) };
+    let c = crate::rate::Changes { rate: speed, ..c };
     if src.lazer && speed != 1.0 {
         return (400, json!({ "error": "Use Rate Adjust in lazer." }));
     }
@@ -157,13 +166,13 @@ pub(crate) async fn make(b: &Arc<Bridge>, md5: &str, from: f64, to: f64, name: O
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let src2 = src.clone();
     let name = name.map(|n| clean_name(&n)).filter(|n| !n.is_empty());
-    let made = tokio::task::spawn_blocking(move || render(&text, &src2, from, to, name.as_deref(), speed, keep_pitch, &out_dir)).await.unwrap_or_else(|_| Err("Couldn't make the map.".into()));
+    let made = tokio::task::spawn_blocking(move || render(&text, &src2, from, to, name.as_deref(), &c, &out_dir)).await.unwrap_or_else(|_| Err("Couldn't make the map.".into()));
     match made {
         Ok(m) => {
             log!("cut {} made, {} notes", m.version, m.notes);
             remember_cut(b, &m.md5).await;
             crate::practice::open_in_osu(b, src.lazer, Path::new(&m.file));
-            (200, json!({ "version": m.version, "file": m.file, "notes": m.notes }))
+            (200, json!({ "version": m.version, "file": m.file, "notes": m.notes, "md5": m.md5 }))
         }
         Err(e) => {
             log!("cut: {e}");
@@ -194,7 +203,7 @@ async fn remember_cut(b: &Bridge, md5: &str) {
     }
 }
 
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(80).collect()
 }
 
@@ -335,7 +344,8 @@ fn timing(points: &[Point], seg_a: f64, seg_b: f64, map_end: f64, cut_end: f64, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render(text: &str, src: &Source, from: f64, to: f64, name: Option<&str>, speed: f64, keep_pitch: bool, out_dir: &Path) -> Result<Made, String> {
+fn render(text: &str, src: &Source, from: f64, to: f64, name: Option<&str>, c: &crate::rate::Changes, out_dir: &Path) -> Result<Made, String> {
+    let (speed, keep_pitch) = (c.rate, c.keep_pitch);
     let all = objects(text);
     let kept: Vec<&Object> = all.iter().filter(|o| o.time >= from && o.time <= to).collect();
     if kept.is_empty() {
@@ -377,8 +387,16 @@ fn render(text: &str, src: &Source, from: f64, to: f64, name: Option<&str>, spee
         format!("{}:{:02}", s / 60, s % 60)
     };
     let last_head = kept.iter().map(|o| o.time).fold(f64::MIN, f64::max);
-    let version = name.map_or_else(|| format!("{} cut {}-{}{}", meta("Version"), clock(first), clock(last_head), crate::rate::suffix(speed)).trim_start().to_string(), String::from);
-    let difficulty = section(text, "Difficulty").join("\n");
+    let version = name.map_or_else(|| format!("{} cut {}-{}{}", meta("Version"), clock(first), clock(last_head), crate::rate::changes_name(c)).trim_start().to_string(), String::from);
+    let difficulty = section(text, "Difficulty")
+        .into_iter()
+        .map(|l| match (l.split_once(':').map(|(k, _)| k.trim()), c.od, c.hp) {
+            (Some("OverallDifficulty"), Some(od), _) => format!("OverallDifficulty:{}", number(od)),
+            (Some("HPDrainRate"), _, Some(hp)) => format!("HPDrainRate:{}", number(hp)),
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let bg = background(src);
     let bg_name = bg.as_ref().map(|(n, _)| n.clone());
     let osu = format!(
@@ -399,6 +417,11 @@ fn render(text: &str, src: &Source, from: f64, to: f64, name: Option<&str>, spee
         timing_lines.join("\n"),
         hit_objects.join("\n"),
     );
+    // on the cut, so each column's last note in it stays a tap, and after the rate like a whole map's
+    let osu = match c.full_ln {
+        Some(gap) => crate::rate::full_ln(&osu, gap),
+        None => osu,
+    };
     let md5 = crate::replays::md5_hex(osu.as_bytes());
     let name = sanitize(&format!("{} - {} ({}) [{}]", meta("Artist"), meta("Title"), meta("Creator"), version));
     let stem: String = sanitize(&format!("{} - {}", meta("Artist"), meta("Title"))).chars().take(141).collect();
@@ -513,6 +536,37 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_takes_full_ln_od_and_hp() {
+        let dir = std::env::temp_dir().join(format!("hashi-cut-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let map = "osu file format v14\n\n[General]\nAudioFilename: song.wav\nMode: 3\n\n[Metadata]\nVersion:Hard\n\n[Difficulty]\nHPDrainRate:8\nCircleSize:4\nOverallDifficulty:8\n\n\
+            [TimingPoints]\n0,400,4,1,0,60,1,0\n\n[HitObjects]\n64,192,2000,1,0,0:0:0:0:\n64,192,2400,1,0,0:0:0:0:\n64,192,2800,1,0,0:0:0:0:\n64,192,9000,1,0,0:0:0:0:\n";
+        let chart = dir.join("map.osu");
+        std::fs::write(&chart, map).unwrap();
+        let audio = dir.join("song.wav");
+        let frames = 44100 * 12;
+        let mut wav = crate::practice::wav_header(44100, 1, frames);
+        wav.resize(wav.len() + frames * 2, 0);
+        std::fs::write(&audio, wav).unwrap();
+        let src = Source { md5: String::new(), chart, audio, background: None, lazer: false };
+        let c = crate::rate::Changes { rate: 1.0, keep_pitch: true, full_ln: Some(crate::rate::Gap::Snap(4.0)), od: Some(9.0), hp: None };
+        let made = render(map, &src, 2000.0, 3000.0, None, &c, &dir).unwrap();
+        assert_eq!(made.version, "Hard cut 0:02-0:02 FLN OD9");
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&made.file).unwrap()).unwrap();
+        let name = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().to_string()).find(|n| n.ends_with(".osu")).unwrap();
+        let mut osu = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name(&name).unwrap(), &mut osu).unwrap();
+        assert!(osu.contains("OverallDifficulty:9\n") && osu.contains("HPDrainRate:8\n"), "{osu}");
+        let notes = crate::beatmap::parse_chart(&osu).unwrap().notes;
+        // held to 1/4 of a beat before the next, the cut's last note stays a tap though the map goes on
+        let held: Vec<bool> = notes.iter().map(|n| n.end_time > n.time).collect();
+        assert_eq!(held, [true, true, false]);
+        assert_eq!(notes[0].end_time - notes[0].time, 300.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_cut_of_one_tempo_is_left_as_it_was() {
         let pts = points(MAP);
         let lines = timing(&pts, 500.0, 9000.0, 22000.0, 9000.0, 1.0, |t| t - 500.0 + START_SILENCE_MS).unwrap();
@@ -535,7 +589,7 @@ mod tests {
         let out = std::env::temp_dir().join("hashi-cut-test");
         std::fs::create_dir_all(&out).unwrap();
         let speed: f64 = std::env::var("HASHI_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let made = render(&text, &src, from, to, std::env::var("HASHI_NAME").ok().as_deref(), speed, true, &out).unwrap();
+        let made = render(&text, &src, from, to, std::env::var("HASHI_NAME").ok().as_deref(), &crate::rate::Changes { rate: speed, keep_pitch: true, full_ln: None, od: None, hp: None }, &out).unwrap();
         println!("made {} with {} notes: {}", made.version, made.notes, made.file);
 
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&made.file).unwrap()).unwrap();

@@ -64,17 +64,45 @@
 
 .cut-stage {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 18px;
+}
+
+/* the preview's height, so changing tabs doesn't move what's below */
+.cut-dial-box {
+  display: flex;
+  flex: 0 0 60%;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  height: 360px;
+}
+
+/* beside a dial that takes most of the width, one fact under another */
+.cut-panel .rate-facts {
+  grid-template-columns: max-content;
+}
+
+/* nothing to pick at 1x */
+.cut-pitch.off {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.cut-rate {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 /* one size whatever the skin's stage is, so it doesn't jump when the skin loads */
 .cut-view-box {
   position: relative;
   flex-shrink: 0;
-  height: 340px;
+  height: 360px;
   aspect-ratio: 0.85;
-  max-width: 55%;
+  max-width: 42%;
   overflow: hidden;
   border-radius: 10px;
   background: #000;
@@ -95,11 +123,46 @@
 }
 
 .cut-side {
-  display: flex;
   flex: 1;
+  min-width: 0;
+}
+
+.cutter > .cut-tabs {
+  justify-self: start;
+  width: max-content;
+  margin-bottom: 14px;
+}
+
+/* a dot on the tabs that change something, its room kept on every tab so none moves when it shows */
+.cut-tabs .seg::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 0 1px 5px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.cut-tabs .seg.changed::after {
+  background: var(--accent);
+}
+
+.cut-panel > .caption {
+  margin: 2px 0 12px;
+}
+
+.cut-panel .cut-whole {
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.cut-marks {
+  display: flex;
   flex-direction: column;
   gap: 10px;
-  min-width: 0;
+  margin-top: 14px;
 }
 
 .cut-mark {
@@ -144,6 +207,15 @@
   position: relative;
   margin-top: 8px;
   padding-top: 34px;
+}
+
+/* the whole map: nothing to drag, the line only finds a place */
+.cut-track.whole {
+  padding-top: 10px;
+}
+
+.cut-track.whole .edge, .cut-track.whole .cut-scissors {
+  display: none;
 }
 
 .cut-line {
@@ -297,24 +369,17 @@
   margin: 0 0 12px;
 }
 
-.cut-rate {
+.cut-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  margin-bottom: 12px;
-}
-
-.cut-name {
-  display: flex;
-  align-items: center;
   gap: 10px;
-  margin-bottom: 14px;
 }
 
 .cut-name input {
   flex: 1;
-  min-width: 0;
+  min-width: 180px;
+  max-width: 460px;
   height: 30px;
   padding: 0 10px;
   border: 0;
@@ -335,8 +400,8 @@
   .roomy .cutter {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto auto auto auto 1fr auto auto auto;
-    grid-template-areas: "head head" "map map" "note note" "view side" "view make" "track track" "tools tools" "sound sound";
+    grid-template-rows: auto auto auto auto 1fr;
+    grid-template-areas: "head head" "map map" "note note" "view tabs" "view side" "track track" "tools tools" "sound sound" "make make";
     column-gap: 44px;
     align-items: start;
   }
@@ -357,22 +422,37 @@
     display: contents;
   }
 
+  /* the preview's box exactly, so the column beside it stays put between tabs */
+  .roomy .cut-dial-box {
+    grid-area: view;
+    height: clamp(400px, calc(100vh - 420px), 620px);
+    aspect-ratio: 0.85;
+  }
+
+  .roomy .cut-panel .rate-facts {
+    grid-template-columns: repeat(2, max-content);
+    gap: 22px 40px;
+  }
+
+  .roomy .rate-fact {
+    font-size: 18px;
+  }
+
   .roomy .cut-view-box {
     grid-area: view;
     height: clamp(400px, calc(100vh - 420px), 620px);
     max-width: none;
   }
 
-  .roomy .cut-side {
-    grid-area: side;
-    max-width: 420px;
-    padding-top: 8px;
+  .roomy .cutter > .cut-tabs {
+    grid-area: tabs;
+    margin-top: 4px;
   }
 
-  .roomy .cutter > .cut-make {
-    grid-area: make;
-    max-width: 420px;
-    margin-top: 26px;
+  .roomy .cut-side {
+    grid-area: side;
+    max-width: 400px;
+    padding-top: 4px;
   }
 
   .roomy .cut-track {
@@ -386,5 +466,9 @@
 
   .roomy .cutter > .cut-silent {
     grid-area: sound;
+  }
+
+  .roomy .cutter > .cut-make {
+    grid-area: make;
   }
 }

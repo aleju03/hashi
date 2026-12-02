@@ -1,13 +1,12 @@
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::Arc;
 
 use serde_json::{json, Value};
 
 use crate::beatmap::parse_int;
 use crate::cut::{number, Source};
 use crate::practice::{decode, general_value, sanitize, wav_header, Pcm};
-use crate::{log, Bridge};
+use crate::log;
 
 pub(crate) const SLOWEST: f64 = 0.5;
 pub(crate) const FASTEST: f64 = 2.0;
@@ -24,6 +23,59 @@ pub(crate) fn suffix(speed: f64) -> String {
     if speed == 1.0 { String::new() } else { format!(" {}x", number(speed)) }
 }
 
+// What a new difficulty changes: the rate, every note held to the next (full LN), OD and HP
+pub(crate) struct Changes {
+    pub rate: f64,
+    pub keep_pitch: bool,
+    pub full_ln: Option<Gap>,
+    pub od: Option<f64>,
+    pub hp: Option<f64>,
+}
+
+// how long before the next note in its column a full LN lets go
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Gap {
+    // that part of a beat, 4 being a 1/4
+    Snap(f64),
+    Ms(f64),
+}
+
+pub(crate) const SNAPS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
+pub(crate) const GAP_MS_MAX: f64 = 300.0;
+
+impl Gap {
+    // "snap:4" or "ms:30"
+    pub(crate) fn parse(s: &str) -> Option<Gap> {
+        let (kind, v) = s.split_once(':')?;
+        let v: f64 = v.parse().ok().filter(|v: &f64| v.is_finite())?;
+        match kind {
+            "snap" => SNAPS.contains(&v).then_some(Gap::Snap(v)),
+            "ms" => (0.0..=GAP_MS_MAX).contains(&v).then_some(Gap::Ms(v.round())),
+            _ => None,
+        }
+    }
+}
+
+// OD and HP to a tenth, as osu!'s editor sets them
+pub(crate) fn stat(v: f64) -> Option<f64> {
+    let v = (v * 10.0).round() / 10.0;
+    (0.0..=10.0).contains(&v).then_some(v)
+}
+
+pub(crate) fn changes_name(c: &Changes) -> String {
+    let mut out = rate_name(c.rate, c.keep_pitch);
+    if c.full_ln.is_some() {
+        out.push_str(" FLN");
+    }
+    if let Some(od) = c.od {
+        out.push_str(&format!(" OD{}", number(od)));
+    }
+    if let Some(hp) = c.hp {
+        out.push_str(&format!(" HP{}", number(hp)));
+    }
+    out
+}
+
 // both pitches of one rate can sit in the same set, so the changed one is named apart
 fn rate_name(speed: f64, keep_pitch: bool) -> String {
     let changed = match (keep_pitch, speed > 1.0) {
@@ -34,46 +86,31 @@ fn rate_name(speed: f64, keep_pitch: bool) -> String {
     format!("{}{changed}", suffix(speed))
 }
 
-pub(crate) async fn map(b: &Arc<Bridge>) -> (u16, Value) {
-    if b.st().reader.client.as_deref() == Some("lazer") {
-        return (422, json!({ "error": "Use Rate Adjust in lazer." }));
-    }
-    let s = match crate::cut::load_selected(b).await {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let meta = |k: &str| general_value(&s.text, k);
-    let length = s.chart.notes.iter().map(|n| n.end_time.max(n.time)).fold(0.0, f64::max);
-    let beat = crate::practice::longest_beat(s.chart.timing_points.iter().map(|p| (p.time, p.beat_length)), length);
-    (
-        200,
-        json!({
-            "md5": s.md5,
-            "keys": s.chart.keys,
-            "artist": meta("Artist"),
-            "title": meta("Title"),
-            "version": meta("Version"),
-            "notes": s.chart.notes.len(),
-            "length": length,
-            "bpm": (60000.0 / beat * 100.0).round() / 100.0,
-        }),
-    )
+pub(crate) fn difficulty_value(text: &str, key: &str) -> Option<String> {
+    crate::cut::section(text, "Difficulty").into_iter().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        (k.trim() == key).then(|| v.trim().to_string())
+    })
 }
 
-pub(crate) async fn make(md5: &str, rate: f64, keep_pitch: bool) -> (u16, Value) {
+pub(crate) async fn make(md5: &str, c: Changes, name: Option<String>) -> (u16, Value) {
     let Some(src) = crate::cut::source(md5) else { return (404, json!({ "error": "This map isn't open here anymore. Open it again." })) };
     // lazer keeps set files by hash, nothing can be added beside them
     if src.lazer {
         return (422, json!({ "error": "Use Rate Adjust in lazer." }));
     }
-    let Some(rate) = checked(rate).filter(|r| *r != 1.0) else { return (400, json!({ "error": "Pick a rate from 0.5x to 2x, other than 1x." })) };
+    let Some(rate) = checked(c.rate) else { return (400, json!({ "error": RANGE_ERROR })) };
+    let c = Changes { rate, ..c };
+    if rate == 1.0 && c.full_ln.is_none() && c.od.is_none() && c.hp.is_none() {
+        return (400, json!({ "error": "Change the rate, OD or HP, or turn on full LN." }));
+    }
     let bytes = match crate::read_capped(&src.chart, crate::MAX_CHART_BYTES).await {
         Ok(b) if crate::replays::md5_hex(&b) == src.md5 => b,
         _ => return (409, json!({ "error": "The map changed since it was opened here. Open it again." })),
     };
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let src2 = src.clone();
-    let made = tokio::task::spawn_blocking(move || render(&text, &src2, rate, keep_pitch)).await.unwrap_or_else(|_| Err("Couldn't make the map.".into()));
+    let made = tokio::task::spawn_blocking(move || render(&text, &src2, &c, name.as_deref())).await.unwrap_or_else(|_| Err("Couldn't make the map.".into()));
     match made {
         Ok((version, file, md5)) => {
             log!("rate {version} made");
@@ -87,14 +124,23 @@ pub(crate) async fn make(md5: &str, rate: f64, keep_pitch: bool) -> (u16, Value)
 }
 
 // into the map's own folder, where osu! finds it with the set's other difficulties
-fn render(text: &str, src: &Source, rate: f64, keep_pitch: bool) -> Result<(String, String, String), String> {
+fn render(text: &str, src: &Source, c: &Changes, name: Option<&str>) -> Result<(String, String, String), String> {
     let dir = src.chart.parent().ok_or("Couldn't find the map's folder.")?;
     let meta = |k: &str| general_value(text, k).unwrap_or_default();
-    let named = rate_name(rate, keep_pitch);
-    let version = format!("{}{named}", meta("Version")).trim_start().to_string();
+    let rate = c.rate;
+    let version = match name.map(crate::cut::clean_name).filter(|n| !n.is_empty()) {
+        Some(n) => n,
+        None => format!("{}{}", meta("Version"), changes_name(c)).trim_start().to_string(),
+    };
     let song = src.audio.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "audio".into());
-    let audio_file = sanitize(&format!("{song}{}.wav", named.to_lowercase()));
-    let osu = rewrite(text, rate, &version, &audio_file);
+    // at 1x the song is the map's own
+    let audio_file = (rate != 1.0).then(|| sanitize(&format!("{song}{}.wav", rate_name(rate, c.keep_pitch).to_lowercase())));
+    let osu = rewrite(text, rate, &version, audio_file.as_deref(), c.od, c.hp);
+    // after the rate, so a gap in ms is that long in the game
+    let osu = match c.full_ln {
+        Some(gap) => full_ln(&osu, gap),
+        None => osu,
+    };
     let md5 = crate::replays::md5_hex(osu.as_bytes());
     let bad = |e: &dyn std::fmt::Display| format!("Couldn't write the map ({e}).");
 
@@ -105,14 +151,16 @@ fn render(text: &str, src: &Source, rate: f64, keep_pitch: bool) -> Result<(Stri
         }
     }
 
-    let audio = dir.join(&audio_file);
-    let pcm = decode(&src.audio, 0.0, f64::INFINITY)?;
-    let made = replace(&audio, |w| write_audio(&pcm, rate, keep_pitch, w));
-    drop(pcm);
-    // osu! holds the song it's playing open, and the one already there is the same rate of the same song
-    if let Err(e) = made {
-        if !audio.exists() {
-            return Err(bad(&e));
+    if let Some(audio_file) = audio_file {
+        let audio = dir.join(&audio_file);
+        let pcm = decode(&src.audio, 0.0, f64::INFINITY)?;
+        let made = replace(&audio, |w| write_audio(&pcm, rate, c.keep_pitch, w));
+        drop(pcm);
+        // osu! holds the song it's playing open, and the one already there is the same rate of the same song
+        if let Err(e) = made {
+            if !audio.exists() {
+                return Err(bad(&e));
+            }
         }
     }
     replace(&file, |w| w.write_all(osu.as_bytes())).map_err(|e| bad(&e))?;
@@ -138,8 +186,102 @@ fn replace(path: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File
     done
 }
 
-// every time in the map divided by the rate, the rest kept as it was
-fn rewrite(text: &str, rate: f64, version: &str, audio_file: &str) -> String {
+// Every note held until `gap` before the next note in its column, but never for less than half the
+// way there, as lazer's Invert does. A long note is only ever made longer, and each column's last
+// note stays as it is
+pub(crate) fn full_ln(text: &str, gap: Gap) -> String {
+    let keys = difficulty_value(text, "CircleSize").and_then(|v| v.parse::<f64>().ok()).map_or(4, |k| k.round().clamp(1.0, 18.0) as usize);
+    // red lines, for how long a beat is where a note lets go
+    let mut reds: Vec<(f64, f64)> = crate::cut::section(text, "TimingPoints")
+        .into_iter()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(',').map(str::trim).collect();
+            let (time, beat) = (f.first()?.parse::<f64>().ok()?, f.get(1)?.parse::<f64>().ok()?);
+            (beat > 0.0 && f.get(6).is_none_or(|x| *x == "1")).then_some((time, beat))
+        })
+        .collect();
+    reds.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let beat_at = |t: f64| reds.iter().rev().find(|r| r.0 <= t).or(reds.first()).map_or(500.0, |r| r.1);
+
+    struct Object {
+        line: usize,
+        column: usize,
+        time: f64,
+        end: Option<f64>,
+    }
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mut section = "";
+    let mut objects = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        let head = line.trim();
+        if head.starts_with('[') && head.ends_with(']') {
+            section = head;
+            continue;
+        }
+        if section != "[HitObjects]" || head.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        if f.len() < 5 {
+            continue;
+        }
+        let (x, time, kind) = (parse_int(f[0]), parse_int(f[2]), parse_int(f[3]) as i64);
+        if !x.is_finite() || !time.is_finite() {
+            continue;
+        }
+        let column = ((x * keys as f64 / 512.0).floor().max(0.0) as usize).min(keys - 1);
+        let end = (kind & 128 != 0).then(|| f.get(5).map(|e| parse_int(e.split(':').next().unwrap_or(""))).filter(|e| e.is_finite())).flatten();
+        objects.push(Object { line: i, column, time, end });
+    }
+
+    let mut ends: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
+    for column in 0..keys {
+        let mut own: Vec<&Object> = objects.iter().filter(|o| o.column == column).collect();
+        own.sort_by(|a, b| a.time.total_cmp(&b.time));
+        for pair in own.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let room = b.time - a.time;
+            if room <= 0.0 {
+                continue;
+            }
+            let less = match gap {
+                Gap::Snap(d) => beat_at(b.time) / d,
+                Gap::Ms(ms) => ms,
+            };
+            let end = (a.time + (room / 2.0).max(room - less)).round();
+            let end = a.end.map_or(end, |e| e.max(end));
+            if end > a.time {
+                ends.insert(a.line, end);
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(text.len() + ends.len() * 8);
+    for (i, line) in lines.iter().enumerate() {
+        match ends.get(&i) {
+            Some(end) => {
+                let mut f: Vec<String> = line.split(',').map(|x| x.trim().to_string()).collect();
+                let kind = parse_int(&f[3]) as i64;
+                f[3] = ((kind & !(1 | 2 | 8)) | 128).to_string();
+                let sample = match f.get(5) {
+                    Some(x) if kind & 128 != 0 => x.split_once(':').map_or(String::new(), |(_, r)| r.to_string()),
+                    Some(x) => x.clone(),
+                    None => "0:0:0:0:".into(),
+                };
+                f.truncate(5);
+                f.push(format!("{}:{sample}", *end as i64));
+                out.push_str(&f.join(","));
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
+}
+
+// every time in the map divided by the rate, the rest kept as it was. Without an audio file, the
+// song stays the map's own
+fn rewrite(text: &str, rate: f64, version: &str, audio_file: Option<&str>, od: Option<f64>, hp: Option<f64>) -> String {
     let at = |t: f64| t / rate;
     let whole = |s: &str| {
         let t = parse_int(s);
@@ -153,8 +295,8 @@ fn rewrite(text: &str, rate: f64, version: &str, audio_file: &str) -> String {
             section = head[1..head.len() - 1].to_string();
             match section.as_str() {
                 // bookmarks would be in the wrong places
-                "Editor" => {}
-                "Events" => {
+                "Editor" if rate != 1.0 => {}
+                "Events" if rate != 1.0 => {
                     out.push_str("[Events]\n");
                     out.push_str(&events(text, rate));
                 }
@@ -166,20 +308,26 @@ fn rewrite(text: &str, rate: f64, version: &str, audio_file: &str) -> String {
             continue;
         }
         let kept: Option<String> = match section.as_str() {
-            "Editor" | "Events" => None,
+            "Editor" | "Events" if rate != 1.0 => None,
             "General" => match line.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
-                Some(("AudioFilename", _)) => Some(format!("AudioFilename: {audio_file}")),
+                Some(("AudioFilename", _)) if audio_file.is_some() => Some(format!("AudioFilename: {}", audio_file.unwrap_or_default())),
                 Some((k @ ("AudioLeadIn" | "PreviewTime"), v)) => match whole(v) {
                     Some(t) if parse_int(v) > 0.0 => Some(format!("{k}: {t}")),
                     _ => Some(line.to_string()),
                 },
-                Some(("AudioHash" | "EditorBookmarks", _)) => None,
+                Some(("AudioHash", _)) => None,
+                Some(("EditorBookmarks", _)) if rate != 1.0 => None,
                 _ => Some(line.to_string()),
             },
             "Metadata" => match line.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
                 Some(("Version", _)) => Some(format!("Version:{version}")),
                 Some(("BeatmapID", _)) => Some("BeatmapID:0".into()),
                 Some(("Tags", v)) => Some(if v.is_empty() { format!("Tags:{TAG}") } else { format!("Tags:{v} {TAG}") }),
+                _ => Some(line.to_string()),
+            },
+            "Difficulty" => match line.split_once(':').map(|(k, _)| k.trim()) {
+                Some("OverallDifficulty") if od.is_some() => od.map(|v| format!("OverallDifficulty:{}", number(v))),
+                Some("HPDrainRate") if hp.is_some() => hp.map(|v| format!("HPDrainRate:{}", number(v))),
                 _ => Some(line.to_string()),
             },
             "TimingPoints" => {
@@ -442,7 +590,7 @@ mod tests {
 
     #[test]
     fn moves_every_time_and_only_red_beats() {
-        let osu = rewrite(MAP, 1.5, "Insane 1.5x", "song 1.5x.wav");
+        let osu = rewrite(MAP, 1.5, "Insane 1.5x", Some("song 1.5x.wav"), None, None);
         assert!(osu.contains("AudioFilename: song 1.5x.wav\n"));
         assert!(osu.contains("PreviewTime: 20000\n"));
         assert!(!osu.contains("Bookmarks"));
@@ -455,6 +603,31 @@ mod tests {
         let chart = crate::beatmap::parse_chart(&osu).unwrap();
         assert_eq!(chart.notes.len(), 2);
         assert_eq!((chart.notes[1].time, chart.notes[1].end_time), (800.0, 1200.0));
+    }
+
+    #[test]
+    fn holds_every_note_to_the_next() {
+        let map = "[Difficulty]\nCircleSize:4\n\n[TimingPoints]\n0,400,4,1,0,60,1,0\n\n[HitObjects]\n\
+            64,192,0,1,0,0:0:0:0:\n64,192,400,5,2,0:0:0:0:\n64,192,420,1,0,0:0:0:0:\n192,192,0,128,0,100:0:0:0:0:\n192,192,1000,1,0,0:0:0:0:\n448,192,0,1,0\n";
+        let osu = full_ln(map, Gap::Snap(4.0));
+        // 1/4 of a 400 ms beat short of the next, but at least half way
+        assert!(osu.contains("64,192,0,128,0,300:0:0:0:0:\n64,192,400,132,2,410:0:0:0:0:\n64,192,420,1,0,0:0:0:0:\n"));
+        assert!(osu.contains("192,192,0,128,0,900:0:0:0:0:\n192,192,1000,1,0,0:0:0:0:\n448,192,0,1,0\n"));
+        let ms = full_ln(map, Gap::Ms(30.0));
+        assert!(ms.contains("64,192,0,128,0,370:0:0:0:0:\n"));
+        let osu = rewrite(&osu, 1.0, "Insane FLN OD9", None, Some(9.0), None);
+        assert!(osu.contains("CircleSize:4\n"));
+        let chart = crate::beatmap::parse_chart(&format!("[General]\nMode: 3\n\n{osu}")).unwrap();
+        assert_eq!(chart.notes.iter().filter(|n| n.end_time > n.time).count(), 3);
+    }
+
+    #[test]
+    fn keeps_the_song_and_sets_od_and_hp_at_1x() {
+        let osu = rewrite(MAP, 1.0, "Insane OD9 HP7", None, Some(9.0), Some(7.0));
+        assert!(osu.contains("AudioFilename: song.mp3\n"));
+        assert!(osu.contains("OverallDifficulty:9\n"));
+        assert!(osu.contains("Video,0,\"v.mp4\"\n") && osu.contains("Bookmarks: 1000,2000\n"));
+        assert!(osu.contains("64,192,600,1,0,0:0:0:0:\n"));
     }
 
     #[test]
@@ -479,18 +652,37 @@ mod tests {
         std::fs::write(&audio, wav).unwrap();
         let src = Source { md5: String::new(), chart, audio, background: None, lazer: false };
 
-        let (version, file, _) = render(MAP, &src, 1.5, false).unwrap();
+        let (version, file, _) = render(MAP, &src, &at(1.5, false), None).unwrap();
         assert_eq!(version, "Insane 1.5x NC");
         assert_eq!(Path::new(&file), dir.join("Someone - Song () [Insane 1.5x NC].osu"));
         assert!(dir.join("song 1.5x nc.wav").is_file());
         // made again, it replaces its own copy
-        render(MAP, &src, 1.5, false).unwrap();
+        render(MAP, &src, &at(1.5, false), None).unwrap();
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert_eq!(names.len(), 4, "{names:?}");
 
         // never over a difficulty it didn't make
         std::fs::write(dir.join("Someone - Song () [Insane 1.5x].osu"), "osu file format v14\n[Metadata]\nTags:fast\n").unwrap();
-        assert!(render(MAP, &src, 1.5, true).unwrap_err().contains("already"));
+        assert!(render(MAP, &src, &at(1.5, true), None).unwrap_err().contains("already"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn at(rate: f64, keep_pitch: bool) -> Changes {
+        Changes { rate, keep_pitch, full_ln: None, od: None, hp: None }
+    }
+
+    #[test]
+    fn a_1x_change_keeps_the_song() {
+        let dir = std::env::temp_dir().join(format!("hashi-rate-1x-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let chart = dir.join("map.osu");
+        std::fs::write(&chart, MAP).unwrap();
+        let src = Source { md5: String::new(), chart, audio: dir.join("song.mp3"), background: None, lazer: false };
+        let c = Changes { rate: 1.0, keep_pitch: true, full_ln: Some(Gap::Snap(4.0)), od: Some(9.5), hp: None };
+        let (version, file, _) = render(MAP, &src, &c, None).unwrap();
+        assert_eq!(version, "Insane FLN OD9.5");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("AudioFilename: song.mp3\n"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -543,7 +735,7 @@ mod tests {
     }
 
     // makes a rate beside a map on disk:
-    // HASHI_RATE=<.osu> HASHI_SPEED=1.3 HASHI_PITCH=keep cargo test -p mania-bridge-helper rate_real_map -- --ignored --nocapture
+    // HASHI_RATE=<.osu> HASHI_SPEED=1.3 HASHI_PITCH=keep HASHI_FLN=snap:4 cargo test -p mania-bridge-helper rate_real_map -- --ignored --nocapture
     #[test]
     #[ignore]
     fn rate_real_map() {
@@ -554,7 +746,8 @@ mod tests {
         let audio = osu.parent().unwrap().join(general_value(&text, "AudioFilename").unwrap());
         let src = Source { md5: String::new(), chart: osu.clone(), audio, background: None, lazer: false };
         let started = std::time::Instant::now();
-        let (version, file, _) = render(&text, &src, rate, keep).unwrap();
+        let full_ln = std::env::var("HASHI_FLN").ok().and_then(|g| Gap::parse(&g));
+        let (version, file, _) = render(&text, &src, &Changes { full_ln, ..at(rate, keep) }, None).unwrap();
         println!("made {version} in {:?}: {file}", started.elapsed());
     }
 }

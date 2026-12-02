@@ -36,7 +36,6 @@ function openBoard(map, follow = false, mine = false, variant = map) {
   analysis = maker = null;
   dropTrainer();
   dropCutter();
-  rater = null;
   skinPage = profilePage = null;
   setBoard(map, follow, mine, variant);
   render();

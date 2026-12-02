@@ -191,12 +191,6 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
         }
-        if path == "/rate/map" {
-            let (status, body) = crate::rate::map(b).await;
-            let mut res = json(status, &body);
-            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return res;
-        }
         // /cut/song/<md5>?rate=1.2
         if let Some(md5) = path.strip_prefix("/cut/song/") {
             let rate = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "rate").and_then(|(_, v)| v.parse::<f64>().ok());
@@ -559,21 +553,21 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             let (status, body) = practice::make(b, id, options).await;
             return json(status, &body);
         }
-        // /cut/<md5>?from=61200&to=92400&name=...&rate=1.2&pitch=keep, in the map's own ms
+        // /cut/<md5>?from=61200&to=92400&name=..., in the map's own ms, and the changes /rate takes
         if let Some(md5) = path.strip_prefix("/cut/") {
             let q: Vec<(String, String)> = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
             let text = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
             let num = |k: &str| text(k).and_then(|v| v.parse::<f64>().ok());
-            let (Some(from), Some(to)) = (num("from"), num("to")) else { return empty(400) };
-            let (status, body) = crate::cut::make(b, md5, from, to, text("name"), num("rate").unwrap_or(1.0), text("pitch").as_deref() == Some("keep")).await;
+            let (Some(from), Some(to), Some(changes)) = (num("from"), num("to"), changes(&q)) else { return empty(400) };
+            let (status, body) = crate::cut::make(b, md5, from, to, text("name"), changes).await;
             return json(status, &body);
         }
-        // /rate/<md5>?rate=1.25&pitch=keep, pitch=keep is DT or HT, anything else NC or DC
+        // /rate/<md5>?rate=1.25&pitch=keep&fln=snap:4&od=8&hp=7&name=..., the whole map into its own set
         if let Some(md5) = path.strip_prefix("/rate/") {
             let q: Vec<(String, String)> = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
-            let text = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-            let Some(rate) = text("rate").and_then(|v| v.parse::<f64>().ok()).filter(|r| r.is_finite()) else { return empty(400) };
-            let (status, body) = crate::rate::make(md5, rate, text("pitch").as_deref() == Some("keep")).await;
+            let Some(changes) = changes(&q) else { return empty(400) };
+            let name = q.iter().find(|(n, _)| n == "name").map(|(_, v)| v.clone());
+            let (status, body) = crate::rate::make(md5, changes, name).await;
             return json(status, &body);
         }
         // /goals/<id>/target/<percent>
@@ -752,4 +746,23 @@ pub(crate) fn watch_counter(b: &Arc<Bridge>) {
             let _ = b2.events.send(Arc::from("event: reload\ndata: {}\n\n"));
         }
     });
+}
+
+// rate=1.25&pitch=keep&fln=snap:4&od=8&hp=7: pitch=keep is DT or HT, anything else NC or DC; fln is
+// snap:<1/n of a beat> or ms:<ms>; fln, od and hp left out keep the map's. None for anything else
+fn changes(q: &[(String, String)]) -> Option<crate::rate::Changes> {
+    let text = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let rate = match text("rate") {
+        Some(v) => v.parse::<f64>().ok().filter(|r| r.is_finite())?,
+        None => 1.0,
+    };
+    let full_ln = match text("fln") {
+        Some(g) => Some(crate::rate::Gap::parse(g)?),
+        None => None,
+    };
+    let stat = |k: &str| match text(k) {
+        Some(v) => v.parse::<f64>().ok().and_then(crate::rate::stat).map(Some),
+        None => Some(None),
+    };
+    Some(crate::rate::Changes { rate, keep_pitch: text("pitch") == Some("keep"), full_ln, od: stat("od")?, hp: stat("hp")? })
 }
