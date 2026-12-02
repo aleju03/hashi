@@ -1,6 +1,7 @@
 mod canvas;
 mod defaults;
 mod edit;
+mod etterna;
 mod ini;
 mod library;
 mod load;
@@ -15,6 +16,7 @@ use serde_json::Value;
 use tiny_skia::BlendMode;
 
 pub(crate) use library::{art, images, join, rim, split, thumb};
+pub(crate) use etterna::{convert as to_etterna, Converted as EtternaSkin, Layout as EtternaLayout};
 pub(crate) use write::{applied, apply, copy_tree, edited, fix_tiffs, pack, tiffs, undo};
 
 use canvas::{tinted, Draw, Texture};
