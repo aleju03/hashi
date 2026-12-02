@@ -591,9 +591,15 @@ function skinTick(page, live, at) {
   live.wake = false;
   if (!still && live.last != null) live.now += Math.min(at - live.last, 100);
   live.last = at;
-  live.frames = (live.frames ?? 0) + 1;
-  live.fpsFrom ??= at;
-  if (at - live.fpsFrom >= 500) {
+  // a paused preview's redraws aren't a frame rate
+  if (still) {
+    live.fpsFrom = null;
+    live.frames = 0;
+  } else {
+    live.frames = (live.frames ?? 0) + 1;
+    live.fpsFrom ??= at;
+  }
+  if (!still && at - live.fpsFrom >= 500) {
     if (page.fpsNode) page.fpsNode.textContent = `${Math.round((live.frames * 1000) / (at - live.fpsFrom))} fps`;
     live.frames = 0;
     live.fpsFrom = at;
