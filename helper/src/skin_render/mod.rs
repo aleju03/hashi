@@ -1,4 +1,5 @@
 mod canvas;
+mod defaults;
 mod edit;
 mod ini;
 mod library;
@@ -33,6 +34,13 @@ const ACC_MARGIN: f64 = 6.0;
 const ACC_BELOW_SCORE: f64 = 3.0;
 // skin art is authored in a 768-tall space and the stage in a 480-tall one
 const UNIT: f64 = 480.0 / 768.0;
+// lazer's LegacyHitTarget draws the hint this much taller than its art
+const HINT_SCALE: f64 = 0.9 * 1.6025;
+// a skin's judgement pops and then rests at this size, which is what a still shows
+const JUDGEMENT_REST: f64 = 0.7;
+// stable's mania HP bar: this much of its size, this many stage units right of the stage
+const HEALTH_BAR_SCALE: f64 = 0.7;
+const HEALTH_BAR_GAP: f64 = 0.9;
 // lazer stretches a body that isn't NoteBodyStyle 0 over 32800 of its 768ths
 const LAZER_BODY_SPAN: f64 = 32800.0 * UNIT;
 const BLACK: Rgba = [0, 0, 0, 255];
@@ -47,7 +55,10 @@ pub(crate) fn render(dir: &Path, keys: usize, lazer: bool) -> Result<Vec<u8>, St
     let keys = keys.clamp(1, 10);
     let (settings, mut profile) = load::import(dir, keys)?;
     profile.centred = lazer;
-    Builder::new(&settings, &profile, keys, WIDTH).scene().png()
+    let shown = defaults::fill(&profile, keys);
+    let mut builder = Builder::new(&settings, &shown, keys, WIDTH);
+    builder.accent = skin_accent(&profile);
+    builder.scene().png()
 }
 
 // the skin as loaded, which every edit starts from
@@ -94,7 +105,8 @@ fn cached(dir: &Path, keys: usize, at: &str, edits: &str, width: f64, lazer: boo
         })?;
         let (mut profile, _, _) = edit::apply(&base.profile, &edit::Edits::parse(edits), keys, &base.skin, &base.sources, false);
         profile.centred = lazer;
-        let mut builder = Builder::new(&base.settings, &profile, keys, width);
+        let shown = defaults::fill(&profile, keys);
+        let mut builder = Builder::new(&base.settings, &shown, keys, width);
         // recoloured notes would tint the backdrop, which should stay the skin's while it's edited
         builder.accent = skin_accent(&base.profile);
         let mut scene = builder.scene();
@@ -113,6 +125,7 @@ fn cached(dir: &Path, keys: usize, at: &str, edits: &str, width: f64, lazer: boo
         scene.own_bottom_art = bottom_art(&base.profile);
         scene.own = own_names(&base.skin, &base.profile, keys);
         scene.own_sides = own_sides(&base.skin, &base.profile);
+        scene.own_judgements = (1..=edit::JUDGEMENTS).map(|j| base.profile.judgements.get(j).cloned().flatten().and_then(|a| library::name_of(&base.skin, &a))).collect();
         scene
     });
     let mut kept = SCENES.lock().unwrap_or_else(|e| e.into_inner());
@@ -438,15 +451,10 @@ impl<'a> Builder<'a> {
             }
             let key_up = self.key(a.key.as_ref(), x, w, hit_gap, line_y, FAINT);
             let key_down = self.key(a.key_down.as_ref().or(a.key.as_ref()), x, w, hit_gap, line_y, accent);
-            let mut lighting = vec![];
-            if let Some((asset, tex)) = stage.lighting.as_ref().and_then(|a| Some((a, a.image.as_ref()?))) {
-                // additive like in game, LightingNWidth overriding the art's own width
-                let declared = stage.lighting_widths.get(col).copied().filter(|w| *w > 0.0);
-                let lw = (declared.unwrap_or(asset.native_width(tex) * UNIT) * self.l.scale).max(1.0);
-                let lh = (lw * (tex.height() / tex.width())).max(1.0);
-                let how = Draw { blend: BlendMode::Plus, ..Default::default() };
-                lighting.push(self.image(tex, [x + w / 2.0 - lw / 2.0, line_y - lh / 2.0, lw, lh], how));
-            }
+            // additive, at the frame it's brightest on: LightingN on a landing note, LightingL on a
+            // held one
+            let lighting = self.lighting(stage.lighting.as_ref(), p.lighting_scales.get(col), x + w / 2.0, line_y);
+            let lighting_hold = self.lighting(stage.lighting_hold.as_ref(), p.hold_lighting_scales.get(col), x + w / 2.0, line_y);
             let body = a.body.as_ref().and_then(|asset| {
                 let tex = asset.image.as_ref()?;
                 // stable gives each texel row a fixed 480/768 of a unit whatever the art's width;
@@ -479,25 +487,25 @@ impl<'a> Builder<'a> {
                 key_up,
                 key_down,
                 lighting,
+                lighting_hold,
             });
         }
 
+        // across the whole stage, centred on the hit position in both scroll directions
         let mut hint = vec![];
         if let Some((asset, tex)) = stage.hint.as_ref().and_then(|a| Some((a, a.image.as_ref()?))) {
-            let height = self.stage_height(asset, tex);
+            let height = self.stage_height(asset, tex) * HINT_SCALE;
             let (x, w) = (self.l.stage_x, self.l.stage_width);
-            hint.push(if self.up {
-                self.image_at(tex, x, line_y, w, height, true)
-            } else {
-                self.image_at(tex, x, line_y - height / 2.0, w, height, false)
-            });
+            hint.push(self.image_at(tex, x, line_y - height / 2.0, w, height, self.up));
         }
 
-        // black on black is how circle skins hide the default-on line, so no invented fallback
+        // over the hint and under the lights, one 768th of the screen tall at 90%. Black on black is
+        // how circle skins hide it, and a fully transparent colour counts as opaque
         let mut line = vec![];
         if p.judgement_line {
-            let color = p.judgement_line_color.unwrap_or(FAINT);
-            line.push(Op::Fill { rect: [self.l.stage_x, line_y - 1.0, self.l.stage_width, 2.0], color, alpha: 1.0 });
+            let color = p.judgement_line_color.map_or(WHITE, |c| if c[3] == 0 { [c[0], c[1], c[2], 255] } else { c });
+            let h = UNIT * self.l.scale;
+            line.push(Op::Fill { rect: [self.l.stage_x, if self.up { line_y - h } else { line_y }, self.l.stage_width, h], color, alpha: 0.9 });
         }
 
         let mut over = vec![];
@@ -515,6 +523,7 @@ impl<'a> Builder<'a> {
             let x = if left { self.l.stage_x - w } else { self.l.stage_x + self.l.stage_width };
             over.push(self.image(tex, [x, 0.0, w, HEIGHT], Draw::default()));
         }
+        over.extend(self.health_bar());
 
         // the empty rows under the note art, which sit under the line when a note is hit
         let mut pads: Vec<f64> = (0..keys)
@@ -525,8 +534,12 @@ impl<'a> Builder<'a> {
             .collect();
         pads.sort_by(f64::total_cmp);
         let note_pad = pads.get(pads.len() / 2).copied().unwrap_or(0.0);
-        let top = self.judgement_and_combo();
-        let hud = self.hud();
+        // stable tints the combo while a hold is held, lazer doesn't
+        let hold_digits = self.hold_digits();
+        let judge = self.judgement_ops();
+        let top = self.combo_and_accuracy(None);
+        let top_hold = if hold_digits.is_empty() { vec![] } else { self.combo_and_accuracy(Some(&hold_digits)) };
+        let hud = self.hud(&hold_digits);
         let encoded = self.sprites.iter().map(|_| Default::default()).collect();
         Scene {
             width: self.width,
@@ -554,16 +567,85 @@ impl<'a> Builder<'a> {
             own: vec![],
             stage_edges: [self.l.stage_x, self.l.stage_x + self.l.stage_width],
             own_sides: Value::Null,
+            own_judgements: vec![],
             body_color: s.ln_body_color,
             base,
             hint,
             line,
             over,
+            judge,
             top,
+            top_hold,
             hud,
             columns,
             pattern,
         }
+    }
+
+    fn lighting(&mut self, asset: Option<&Asset>, scale: Option<&f64>, cx: f64, line_y: f64) -> Vec<Op> {
+        let Some(asset) = asset.map(defaults::lighting_frame) else { return vec![] };
+        let Some(tex) = asset.image.as_ref() else { return vec![] };
+        let unit = UNIT * self.l.scale * scale.copied().unwrap_or(1.0);
+        let (w, h) = ((asset.native_width(tex) * unit).max(1.0), (asset.native_height(tex) * unit).max(1.0));
+        vec![self.image(tex, [cx - w / 2.0, line_y - h / 2.0, w, h], Draw { blend: BlendMode::Plus, ..Default::default() })]
+    }
+
+    // Stable's HP bar, at full health: turned a quarter anticlockwise, standing on the bottom of the
+    // screen at the stage's right. Lazer keeps it in its HUD layout, so lazer skins draw none
+    fn health_bar(&mut self) -> Vec<Op> {
+        let stage = &self.p.stage;
+        if self.p.lazer_bodies {
+            return vec![];
+        }
+        let part = |a: &Option<Asset>| a.as_ref().and_then(|a| Some((a.image.as_ref()?.clone(), a.scale)));
+        let Some(bg) = part(&stage.scorebar_bg) else { return vec![] };
+        let (colour, marker) = (part(&stage.scorebar_colour), part(&stage.scorebar_marker));
+        // where the fill starts inside the bar, in its native pixels
+        let new = stage.marker_new;
+        let (fill_x, fill_y) = (if new { 7.5 } else { 3.0 } * 1.6, if new { 7.8 } else { 10.0 } * 1.6);
+        // each part's box along the bar (u) and across it (v), in native pixels
+        let size = |(t, s): &(Arc<Texture>, f64)| (t.width() / s, t.height() / s);
+        let mut parts = vec![(bg.clone(), [0.0, 0.0, size(&bg).0, size(&bg).1], false)];
+        if let Some(c) = &colour {
+            let (cw, ch) = size(c);
+            parts.push((c.clone(), [fill_x, fill_y, cw, ch], false));
+            if let Some(m) = &marker {
+                let (mw, mh) = size(m);
+                let y = fill_y + if new { ch / 2.0 } else { 0.0 };
+                parts.push((m.clone(), [fill_x + cw - mw / 2.0, y - mh / 2.0, mw, mh], new));
+            }
+        }
+        let (u0, v0) = parts.iter().fold((0.0_f64, 0.0_f64), |(u, v), (_, r, _)| (u.min(r[0]), v.min(r[1])));
+        let (u1, v1) = parts.iter().fold((0.0_f64, 0.0_f64), |(u, v), (_, r, _)| (u.max(r[0] + r[2]), v.max(r[1] + r[3])));
+        // drawn along the bar at twice its native size, then turned
+        const RES: f64 = 2.0;
+        let (bw, bh) = (((u1 - u0) * RES).ceil() as u32, ((v1 - v0) * RES).ceil() as u32);
+        let mut flat = canvas::Canvas::new(bw.max(1), bh.max(1));
+        for ((t, _), [u, v, w, h], add) in &parts {
+            let how = Draw { blend: if *add { BlendMode::Plus } else { BlendMode::SourceOver }, ..Default::default() };
+            flat.image(t, (u - u0) * RES, (v - v0) * RES, w * RES, h * RES, how);
+        }
+        let (fw, fh) = (flat.pixmap.width() as usize, flat.pixmap.height() as usize);
+        let Some(mut turned) = tiny_skia::Pixmap::new(fh as u32, fw as u32) else { return vec![] };
+        let (src, dst) = (flat.pixmap.data(), turned.data_mut());
+        for y in 0..fh {
+            for x in 0..fw {
+                let (from, to) = ((y * fw + x) * 4, ((fw - 1 - x) * fh + y) * 4);
+                dst[to..to + 4].copy_from_slice(&src[from..from + 4]);
+            }
+        }
+        let tex = Arc::new(Texture::new(turned));
+        let k = HEALTH_BAR_SCALE * UNIT * self.l.scale;
+        let x = self.l.stage_x + self.l.stage_width + HEALTH_BAR_GAP * self.l.scale;
+        let dst = [x + v0 * k, HEIGHT - u1 * k, (v1 - v0) * k, (u1 - u0) * k];
+        vec![self.image(&tex, dst, Draw::default())]
+    }
+
+    // the combo's digits in ColourHold, for while a hold is held. None on lazer, which doesn't tint it
+    fn hold_digits(&self) -> Vec<Option<Arc<Texture>>> {
+        let p = self.p;
+        let (Some(combo), Some(color)) = (p.combo.as_ref().filter(|_| !p.combo_hidden && !p.lazer_bodies), p.combo_hold) else { return vec![] };
+        combo.digits.iter().map(|d| d.as_ref().and_then(|a| Some(Arc::new(tinted(a.image.as_ref()?, color))))).collect()
     }
 
     // key art is authored against the stage's bottom edge, not the card's, so it lines up with the
@@ -631,9 +713,10 @@ impl<'a> Builder<'a> {
         }
     }
 
+    // at rest, capped for absurdly wide art
     fn judgement_size(&self, asset: &Asset, tex: &Texture) -> (f64, f64) {
         let (nw, nh) = (tex.width() / asset.scale, tex.height() / asset.scale);
-        let w = (self.l.stage_width * 0.9).min(nw * UNIT * self.l.scale);
+        let w = (self.l.stage_width * 0.9).min(nw * UNIT * self.l.scale * JUDGEMENT_REST);
         (w, nh * (w / nw))
     }
 
@@ -692,28 +775,36 @@ impl<'a> Builder<'a> {
         ops
     }
 
-    fn judgement_and_combo(&mut self) -> Vec<Op> {
-        let mut ops = self.judgement_and_combo_only();
+    fn combo_and_accuracy(&mut self, tinted: Option<&[Option<Arc<Texture>>]>) -> Vec<Op> {
+        let mut ops = self.combo_ops(tinted);
         ops.extend(self.accuracy_ops());
         ops
     }
 
-    fn judgement_and_combo_only(&mut self) -> Vec<Op> {
+    // the MAX judgement, exactly as the skin has it: a blank one hides perfect hits in game
+    fn judgement_ops(&mut self) -> Vec<Op> {
+        let (p, s) = (self.p, self.s);
+        let cx = self.l.stage_x + self.l.stage_width / 2.0;
+        let Some((asset, tex)) = p.judgements.get(1).and_then(Option::as_ref).and_then(|a| Some((a, a.image.as_ref()?))) else { return vec![] };
+        let (w, h) = self.judgement_size(asset, tex);
+        let cy = (HEIGHT * 0.05).max((HEIGHT * 0.8).min(self.stage_y(p.score_position, s.score_position)));
+        vec![self.image(tex, [cx - w / 2.0, cy - h / 2.0, w, h], Draw::default())]
+    }
+
+    fn combo_ops(&mut self, tinted: Option<&[Option<Arc<Texture>>]>) -> Vec<Op> {
         let (p, s) = (self.p, self.s);
         let cx = self.l.stage_x + self.l.stage_width / 2.0;
         let mut ops = vec![];
-        if let Some((asset, tex)) = p.judgement.as_ref().and_then(|a| Some((a, a.image.as_ref()?))) {
-            let (w, h) = self.judgement_size(asset, tex);
-            let cy = (HEIGHT * 0.05).max((HEIGHT * 0.8).min(self.stage_y(p.score_position, s.score_position)));
-            ops.push(self.image(tex, [cx - w / 2.0, cy - h / 2.0, w, h], Draw::default()));
-        }
 
         // ComboPosition pushed off the stage is how a skin turns the counter off
         let Some(combo) = p.combo.as_ref().filter(|_| !p.combo_hidden) else { return ops };
         let unit = UNIT * self.l.scale * p.combo_scale;
         let size = |a: &Asset, t: &Texture| ((a.native_width(t) * unit).max(1.0), (a.native_height(t) * unit).max(1.0));
         let digit = |d: usize| combo.digits[d].as_ref().and_then(|a| Some((a, a.image.as_ref()?)));
-        let glyphs: Option<Vec<(&Asset, &Arc<Texture>)>> = [7, 2, 7].iter().map(|&d| digit(d)).collect();
+        let glyphs: Option<Vec<(&Asset, &Arc<Texture>)>> = [7, 2, 7]
+            .iter()
+            .map(|&d| digit(d).map(|(a, t)| (a, tinted.and_then(|h| h.get(d)?.as_ref()).unwrap_or(t))))
+            .collect();
         let Some(glyphs) = glyphs else { return ops };
         let sizes: Vec<(f64, f64)> = glyphs.iter().map(|(a, t)| size(a, t)).collect();
         // tabular: every digit takes the widest digit's cell, ComboOverlap pulling them together
@@ -735,7 +826,7 @@ impl<'a> Builder<'a> {
     }
     // what the top layer draws still, in pieces for a preview playing a map: each judgement, and the
     // combo's digits to lay out as it counts
-    fn hud(&mut self) -> Value {
+    fn hud(&mut self, hold_digits: &[Option<Arc<Texture>>]) -> Value {
         let (p, s) = (self.p, self.s);
         let judgements: Vec<Value> = (0..7)
             .map(|j| {
@@ -754,11 +845,13 @@ impl<'a> Builder<'a> {
                     Some((self.sprite(tex), (a.native_width(tex) * unit).max(1.0), (a.native_height(tex) * unit).max(1.0)))
                 })
                 .collect();
+            let hold: Vec<Option<usize>> = hold_digits.iter().map(|t| t.as_ref().map(|t| self.sprite(t))).collect();
             let cell = digits.iter().flatten().map(|d| d.1).fold(0.0, f64::max);
             let tallest = digits.iter().flatten().map(|d| d.2).fold(0.0, f64::max);
             let y = (HEIGHT * 0.05 + tallest / 2.0).max((HEIGHT * 0.8 + tallest / 2.0).min(self.stage_y(p.combo_position, s.combo_position) + p.combo_origin * tallest));
             serde_json::json!({
                 "digits": digits.iter().map(|d| d.map(|(s, w, h)| serde_json::json!({ "s": s, "w": w, "h": h }))).collect::<Vec<_>>(),
+                "hold": hold,
                 "cell": cell,
                 "overlap": combo.overlap * unit,
                 "y": y,

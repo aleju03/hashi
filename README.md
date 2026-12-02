@@ -132,6 +132,8 @@ Uninstall it the usual way; on Windows the uninstaller asks whether to delete yo
 ## License
 
 MIT, see [LICENSE](LICENSE). Tracker Round in `counter/fonts`, built on Outfit, is under the SIL Open Font License.
+osu!'s default skin art in `helper/assets/osu-default`, which the skin editor draws where a skin leaves something out, is
+ppy's, under CC BY-NC 4.0 (see [its license](helper/assets/osu-default/LICENSE.txt)).
 The part that reads osu!'s memory started from the reader in [LeoBlack's osu!mania map analyser](https://github.com/LeoBlackMT/osumania_map_analyser)
 (MIT, see [reader/LICENSE-LEOBLACK](reader/LICENSE-LEOBLACK)) and has since grown Linux support, live play data for
 spectating and the overlay, and a lot of fixes for both stable and lazer.

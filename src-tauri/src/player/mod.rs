@@ -587,7 +587,7 @@ impl App {
     // as mania-hub's replay player counts it
     fn auto_overlay(&mut self, now: f64) -> Overlay {
         let lazer = self.lazer();
-        let Some(map) = &self.map else { return Overlay { now, pop: None, combo: 0, combo_at: 0.0, acc: None } };
+        let Some(map) = &self.map else { return Overlay { now, pop: None, combo: 0, combo_at: 0.0, acc: None, holding: false } };
         if self.auto.as_ref().is_none_or(|(id, l, _)| *id != map.id || *l != lazer) {
             // (time, the note's head, a judgement shows) for each step of the combo
             let mut times: Vec<(f64, f64, bool)> = map.notes.iter().flat_map(|&(_, t, e)| match e {
@@ -622,7 +622,7 @@ impl App {
                 pop = Some(t);
             }
         }
-        Overlay { now, pop: pop.map(|t| Pop { j: 1, t }), combo, combo_at: bumped.unwrap_or(f64::NEG_INFINITY), acc: Some(100.0) }
+        Overlay { now, pop: pop.map(|t| Pop { j: 1, t }), combo, combo_at: bumped.unwrap_or(f64::NEG_INFINITY), acc: Some(100.0), holding: false }
     }
 
     fn frame(&mut self) {
@@ -677,16 +677,26 @@ impl App {
         }
         let mut pressed = vec![false; keys];
         let mut lit = vec![false; keys];
+        let mut held = vec![false; keys];
         let (mut holds, mut taps) = (vec![], vec![]);
         if by_hand {
-            (holds, taps, pressed, lit) = by_hand_notes(&visible, &self.run, now, stage.hit_y, speed, keys);
+            (holds, taps, pressed, lit, held) = by_hand_notes(&visible, &self.run, now, stage.hit_y, speed, keys);
         } else {
             for n in &visible {
+                // a landing note glows for as long as its key shows pressed
+                if n.t <= now && now - n.t < TAP_PRESS_MS {
+                    if let Some(l) = lit.get_mut(n.c) {
+                        *l = true;
+                    }
+                }
                 match n.e {
                     Some(e) if e >= now => {
                         if n.t <= now {
                             if let Some(p) = pressed.get_mut(n.c) {
                                 *p = true;
+                            }
+                            if let Some(h) = held.get_mut(n.c) {
+                                *h = true;
                             }
                         }
                         holds.push(Hold { c: n.c, head: stage.hit_y - (n.t - now).max(0.0) * speed, tail: stage.hit_y - (e - now) * speed, t: n.t - now });
@@ -700,7 +710,6 @@ impl App {
                     None => taps.push(Tap { c: n.c, y: stage.hit_y - (n.t - now) * speed, t: n.t - now }),
                 }
             }
-            lit.clone_from(&pressed);
         }
         taps.sort_by(|a, b| a.y.total_cmp(&b.y));
         self.scratch = visible;
@@ -709,10 +718,11 @@ impl App {
             None
         } else if by_hand {
             let r = &self.run;
-            Some(Overlay { now, pop: r.pop.map(|(j, t)| Pop { j, t }), combo: r.combo, combo_at: r.combo_at, acc: Some(r.acc) })
+            Some(Overlay { now, pop: r.pop.map(|(j, t)| Pop { j, t }), combo: r.combo, combo_at: r.combo_at, acc: Some(r.acc), holding: false })
         } else {
             Some(self.auto_overlay(now))
         };
+        let overlay = overlay.map(|o| Overlay { holding: held.contains(&true), ..o });
         let bar = self.seek_bar();
         let (od, speed, late) = (self.od(), self.speed(), self.late());
         let lazer = self.lazer();
@@ -723,7 +733,7 @@ impl App {
         let mut frame = Frame::default();
         {
             let mut pen = Pen { frame: &mut frame, stage, k, ox, oy };
-            pen.stage(&holds, &taps, &pressed, &lit, overlay.is_some());
+            pen.stage(&holds, &taps, &pressed, &lit, &held, overlay.is_some());
             if let Some(o) = &overlay {
                 pen.overlay(gpu, &mut self.text, o);
             }
@@ -1075,10 +1085,13 @@ impl ApplicationHandler<News> for App {
 
 // a tap goes once hit; a hold whose head was hit stays on the line while held, and goes once judged
 // all the way
-fn by_hand_notes(visible: &[chart::Note], run: &Run, now: f64, hit_y: f64, speed: f64, keys: usize) -> (Vec<Hold>, Vec<Tap>, Vec<bool>, Vec<bool>) {
+type Drawn = (Vec<Hold>, Vec<Tap>, Vec<bool>, Vec<bool>, Vec<bool>);
+
+fn by_hand_notes(visible: &[chart::Note], run: &Run, now: f64, hit_y: f64, speed: f64, keys: usize) -> Drawn {
     let (mut holds, mut taps) = (vec![], vec![]);
     let mut pressed = vec![false; keys];
     let mut lit = vec![false; keys];
+    let mut held = vec![false; keys];
     for c in 0..keys {
         pressed[c] = run.open.get(c).copied().flatten().is_some();
         lit[c] = now - run.lit.get(c).copied().unwrap_or(f64::NEG_INFINITY) < LIGHTING_MS;
@@ -1096,8 +1109,8 @@ fn by_hand_notes(visible: &[chart::Note], run: &Run, now: f64, hit_y: f64, speed
                 let pressing = down.is_some_and(|d| d >= run.judged_to && (d - n.t).abs() <= PRESS_NEAR_MS);
                 let holding = (hit && (pressed.get(n.c).copied().unwrap_or(false) || waiting)) || pressing;
                 if holding && n.t <= now {
-                    if let Some(l) = lit.get_mut(n.c) {
-                        *l = true;
+                    if let Some(h) = held.get_mut(n.c) {
+                        *h = true;
                     }
                 }
                 let head = hit_y - if holding { (n.t - now).max(0.0) } else { n.t - now } * speed;
@@ -1107,7 +1120,7 @@ fn by_hand_notes(visible: &[chart::Note], run: &Run, now: f64, hit_y: f64, speed
             None => {}
         }
     }
-    (holds, taps, pressed, lit)
+    (holds, taps, pressed, lit, held)
 }
 
 fn shot(args: &Args, out: &str) -> Result<(), String> {
@@ -1128,9 +1141,10 @@ fn shot(args: &Args, out: &str) -> Result<(), String> {
     let mut frame = Frame::default();
     {
         let mut pen = Pen { frame: &mut frame, stage: &stage, k, ox: (f64::from(w) - stage.width * k) / 2.0, oy: 0.0 };
-        pen.stage(&holds, &taps, &pressed, &pressed, hud);
+        let none = vec![false; stage.keys()];
+        pen.stage(&holds, &taps, &pressed, &none, &none, hud);
         if hud {
-            pen.overlay(&mut gpu, &mut text, &Overlay { now: 100.0, pop: Some(Pop { j: 6, t: 0.0 }), combo: 123, combo_at: 0.0, acc: Some(97.4567) });
+            pen.overlay(&mut gpu, &mut text, &Overlay { now: 100.0, pop: Some(Pop { j: 6, t: 0.0 }), combo: 123, combo_at: 0.0, acc: Some(97.4567), holding: false });
             pen.fps(&mut gpu, &mut text, 240);
         }
     }

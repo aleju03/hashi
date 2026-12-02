@@ -766,6 +766,35 @@ Keys: 4
     }
 
     #[test]
+    fn writes_judgements() {
+        use super::super::load::Raw;
+        let dir = std::env::temp_dir().join(format!("hashi-judgements-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("skin.ini"), "[Mania]\nKeys: 4\n").unwrap();
+        let png = |name: &str| super::write_png(&dir.join(name), &Raw::new([255, 255, 255, 255].repeat(40 * 10), 40, 10)).unwrap();
+        png("mania-hit300.png");
+        png("other.png");
+        let size = |name: &str| image::image_dimensions(dir.join(name)).ok();
+        let ini = || std::fs::read_to_string(dir.join("skin.ini")).unwrap();
+
+        super::apply(&dir, 4, r##"{"judgements":{"swap":[null,null,"other"],"hide":[false,false,false,false,false,true],"colors":[null,"#ff0000"]}}"##, None).unwrap();
+        let text = ini();
+        assert!(text.contains("Hit200: other") && text.contains("Hit300: hashi-4k-judgement-1") && text.contains("Hit0: hashi-4k-judgement-5"), "{text}");
+        assert!(!text.contains("Hit50") && !text.contains("Hit300g"), "{text}");
+        let red = image::open(dir.join("hashi-4k-judgement-1.png")).unwrap().to_rgba8();
+        assert_eq!(red.get_pixel(20, 5).0, [255, 0, 0, 255]);
+        assert_eq!(size("hashi-4k-judgement-5.png"), Some((1, 1)));
+
+        // a size for all of them, the game's art for what the skin has none of
+        super::apply(&dir, 4, r#"{"judgements":{"scale":2}}"#, None).unwrap();
+        assert_eq!(size("hashi-4k-judgement-1.png"), Some((80, 20)));
+        assert!(size("hashi-4k-judgement-4@2x.png").is_some());
+        assert!(size("hashi-4k-judgement-5.png").is_none(), "{}", ini());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn names_the_skin() {
         let name = |ini: &[u8]| String::from_utf8_lossy(&set_name(ini, "new")).into_owned();
         assert_eq!(name(b"\xef\xbb\xbf[General]\r\nname : old // x\r\nAuthor: a\r\n[Mania]\r\nName: no\r\n"), "\u{feff}[General]\r\nName: new\r\nAuthor: a\r\n[Mania]\r\nName: no\r\n");

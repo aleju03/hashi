@@ -471,6 +471,11 @@
   margin-top: 18px;
 }
 
+/* the six tabs fit the wide layout's column on one line */
+.skin-tabs .seg {
+  padding: 0 7px;
+}
+
 .skin-thumb {
   position: relative;
   overflow: hidden;
@@ -689,4 +694,38 @@
 .skin-paint.off {
   opacity: 0.4;
   pointer-events: none;
+}
+
+.skin-judges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+
+.skin-thumb.skin-judge {
+  width: 92px;
+  height: 64px;
+}
+
+.skin-judge img {
+  inset: 4px 4px 18px;
+  height: calc(100% - 22px);
+}
+
+.skin-judge-name {
+  position: absolute;
+  inset: auto 0 3px;
+  color: var(--osu-f1);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.skin-judge-none {
+  position: absolute;
+  inset: 0 0 16px;
+  display: grid;
+  place-items: center;
+  color: var(--osu-f1);
+  font-size: 11px;
 }

@@ -92,7 +92,9 @@ pub(super) struct Column {
     pub light: Vec<Op>,
     pub key_up: Vec<Op>,
     pub key_down: Vec<Op>,
+    // LightingN on a note that lands, LightingL while a hold is held
     pub lighting: Vec<Op>,
+    pub lighting_hold: Vec<Op>,
 }
 
 pub(super) struct Scene {
@@ -131,12 +133,18 @@ pub(super) struct Scene {
     // StageLeft's, StageRight's and StageBottom's images before any edit, by name and size in a 768-tall
     // screen's pixels
     pub own_sides: Value,
+    // each judgement's image as skin.ini names it, MAX first, before any edit; None where it's the game's
+    pub own_judgements: Vec<Option<String>>,
     pub body_color: Rgba,
     pub base: Vec<Op>,
     pub hint: Vec<Op>,
     pub line: Vec<Op>,
     pub over: Vec<Op>,
+    // the MAX judgement, which lazer draws under the hit lighting and stable over it
+    pub judge: Vec<Op>,
     pub top: Vec<Op>,
+    // top with the combo in ColourHold, for while a hold is held. Empty where it isn't tinted
+    pub top_hold: Vec<Op>,
     pub hud: Value,
     pub columns: Vec<Column>,
     pub pattern: Pattern,
@@ -264,6 +272,9 @@ impl Scene {
     // the synthetic pattern frozen, the picture the TS draws
     pub fn png(&self) -> Result<Vec<u8>, String> {
         let pressed = self.pattern.pressed;
+        let p = &self.pattern;
+        let held = p.holds.iter().find(|h| h.column == pressed && h.time_ms <= 0.0);
+        let landed = held.is_some_and(|h| h.time_ms == 0.0) || p.taps.iter().any(|t| t.column == pressed && t.time_ms == 0.0);
         let mut notes = vec![];
         for h in &self.pattern.holds {
             self.hold(h.column, h.head_y, h.tail_y, h.time_ms, &mut notes);
@@ -279,19 +290,30 @@ impl Scene {
             .collect();
         let mut ops: Vec<&Op> = vec![];
         ops.extend(&self.base);
-        ops.extend(&self.columns[pressed].light);
         ops.extend(&self.hint);
+        ops.extend(&self.line);
+        ops.extend(&self.columns[pressed].light);
         if self.keys_under_notes {
             ops.extend(keys.iter().copied());
         }
         ops.extend(&notes);
-        ops.extend(&self.line);
         if !self.keys_under_notes {
             ops.extend(keys.iter().copied());
         }
         ops.extend(&self.over);
-        ops.extend(&self.columns[pressed].lighting);
-        ops.extend(&self.top);
+        if self.lazer_bodies {
+            ops.extend(&self.judge);
+        }
+        if held.is_some() {
+            ops.extend(&self.columns[pressed].lighting_hold);
+        }
+        if landed {
+            ops.extend(&self.columns[pressed].lighting);
+        }
+        if !self.lazer_bodies {
+            ops.extend(&self.judge);
+        }
+        ops.extend(if held.is_some() && !self.top_hold.is_empty() { &self.top_hold } else { &self.top });
 
         let mut c = Canvas::new(self.width as u32, HEIGHT as u32);
         for op in ops {
@@ -343,10 +365,16 @@ impl Scene {
                     "keyUp": ops_json(&c.key_up),
                     "keyDown": ops_json(&c.key_down),
                     "lighting": ops_json(&c.lighting),
+                    "lightingHold": ops_json(&c.lighting_hold),
                 })
             })
             .collect();
         let p = &self.pattern;
+        let frozen = json!({
+            "taps": p.taps.iter().map(|t| json!({ "c": t.column, "y": t.y, "t": t.time_ms })).collect::<Vec<_>>(),
+            "holds": p.holds.iter().map(|h| json!({ "c": h.column, "head": h.head_y, "tail": h.tail_y, "t": h.time_ms })).collect::<Vec<_>>(),
+            "pressed": p.pressed,
+        });
         json!({
             "width": self.width,
             "height": HEIGHT,
@@ -372,20 +400,19 @@ impl Scene {
             "own": self.own,
             "stageEdges": self.stage_edges,
             "ownSides": self.own_sides,
+            "ownJudgements": self.own_judgements,
             "bodyColor": self.body_color,
             "sprites": self.sprites.iter().map(|t| json!([t.width(), t.height(), t.id])).collect::<Vec<_>>(),
             "base": ops_json(&self.base),
             "hint": ops_json(&self.hint),
             "line": ops_json(&self.line),
             "over": ops_json(&self.over),
+            "judge": ops_json(&self.judge),
             "top": ops_json(&self.top),
+            "topHold": ops_json(&self.top_hold),
             "hud": self.hud,
             "columns": columns,
-            "frozen": {
-                "taps": p.taps.iter().map(|t| json!({ "c": t.column, "y": t.y, "t": t.time_ms })).collect::<Vec<_>>(),
-                "holds": p.holds.iter().map(|h| json!({ "c": h.column, "head": h.head_y, "tail": h.tail_y, "t": h.time_ms })).collect::<Vec<_>>(),
-                "pressed": p.pressed,
-            },
+            "frozen": frozen,
         })
     }
 

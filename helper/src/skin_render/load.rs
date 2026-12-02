@@ -59,10 +59,52 @@ pub(super) struct Stage {
     pub bottom: Option<Asset>,
     pub hint: Option<Asset>,
     pub light: Option<Asset>,
+    // LightingN, the glow of a hit note, and LightingL, the one a held note keeps
     pub lighting: Option<Asset>,
-    pub lighting_widths: Vec<f64>,
+    pub lighting_hold: Option<Asset>,
     pub light_colors: Vec<Option<Rgba>>,
+    // the HP bar, from global filenames rather than [Mania] keys
+    pub scorebar_bg: Option<Asset>,
+    pub scorebar_colour: Option<Asset>,
+    pub scorebar_marker: Option<Asset>,
+    // the marker is a scorebar-marker, which goes with the newer bar layout, not an old scorebar-ki
+    pub marker_new: bool,
 }
+
+// What a skin leaves to the game, which then draws its own default art. Set when the block names no
+// image and the skin ships none under the default name: a named file that's missing gets none
+#[derive(Clone, Default)]
+pub(super) struct Leaves {
+    // per column, KEY_IDLE and KEY_PRESSED
+    pub keys: Vec<u8>,
+    // per column, NOTE_TAP, NOTE_HEAD and NOTE_BODY. The game has no default tail
+    pub notes: Vec<u8>,
+    // STAGE_* bits
+    pub stage: u8,
+    // the ComboOverlap to draw the game's digits at, where the counter is "score" and the skin
+    // ships none or not all of them
+    pub combo: Option<f64>,
+}
+
+pub(super) const KEY_IDLE: u8 = 1;
+pub(super) const KEY_PRESSED: u8 = 2;
+pub(super) const NOTE_TAP: u8 = 1;
+pub(super) const NOTE_HEAD: u8 = 2;
+pub(super) const NOTE_BODY: u8 = 4;
+pub(super) const STAGE_LEFT: u8 = 1;
+pub(super) const STAGE_RIGHT: u8 = 2;
+pub(super) const STAGE_HINT: u8 = 4;
+pub(super) const STAGE_LIGHT: u8 = 8;
+pub(super) const STAGE_LIGHTING: u8 = 16;
+pub(super) const STAGE_LIGHTING_HOLD: u8 = 32;
+
+// what the game uses where a [Mania] block leaves the key out, in skin.ini's 480ths from the top
+pub(super) const UNSET_COLUMN_WIDTH: f64 = 30.0;
+const UNSET_HIT_POSITION: f64 = 402.0;
+const UNSET_SCORE_POSITION: f64 = 300.0;
+const UNSET_COMBO_POSITION: f64 = 111.0;
+// stable's ColourHold where the block sets none
+const STABLE_COMBO_HOLD: &str = "#ffbf33";
 
 #[derive(Clone)]
 pub(super) struct Combo {
@@ -116,7 +158,14 @@ pub(super) struct Profile {
     pub body_styles: Vec<f64>,
     pub lazer_bodies: bool,
     pub combo_scale: f64,
+    // the combo's tint while a hold is held, stable's ColourHold. None where no skin was read
+    pub combo_hold: Option<Rgba>,
     pub note_height_scale: f64,
+    pub leaves: Leaves,
+    // the scales the game draws LightingN and LightingL at per column: LightingNWidth (or the
+    // column's own width) over 30, or 1 before skin version 2.5. Empty where no skin was read
+    pub lighting_scales: Vec<f64>,
+    pub hold_lighting_scales: Vec<f64>,
     pub columns: Vec<Column>,
     pub judgement: Option<Asset>,
     // every judgement, indexed like the judge's: 1 Hit300g (PERFECT) to 6 Hit0 (MISS)
@@ -159,7 +208,11 @@ impl Profile {
             body_styles: vec![],
             lazer_bodies: false,
             combo_scale: 1.0,
+            combo_hold: None,
             note_height_scale,
+            leaves: Leaves::default(),
+            lighting_scales: vec![],
+            hold_lighting_scales: vec![],
             columns: vec![],
             judgement: None,
             judgements: vec![],
@@ -336,27 +389,7 @@ impl Skin {
 
     // @2x first, then the plain name, over png, jpg and jpeg unless the reference names its own
     fn resolve(&self, reference: Option<&str>) -> Option<Asset> {
-        let reference = reference?.trim();
-        let reference = reference.strip_prefix(['"', '\'']).unwrap_or(reference);
-        let reference = reference.strip_suffix(['"', '\'']).unwrap_or(reference);
-        let clean = normalize(reference);
-        if clean.is_empty() || clean.contains("..") {
-            return None;
-        }
-        let ext = clean.rfind('.').map(|i| &clean[i + 1..]).filter(|e| !e.is_empty() && e.bytes().all(|c| c.is_ascii_alphanumeric()));
-        let (base, exts) = match ext {
-            Some(e) => (&clean[..clean.len() - e.len() - 1], vec![e.to_ascii_lowercase()]),
-            None => (clean.as_str(), vec!["png".into(), "jpg".into(), "jpeg".into()]),
-        };
-        let scaled = base.to_ascii_lowercase().ends_with("@2x");
-        let mut candidates = vec![];
-        for e in &exts {
-            if !scaled {
-                candidates.push((format!("{base}@2x.{e}"), 2.0));
-            }
-            candidates.push((format!("{base}.{e}"), if scaled { 2.0 } else { 1.0 }));
-        }
-        let (key, scale) = candidates.into_iter().map(|(p, s)| (normalize(&p).to_lowercase(), s)).find(|(p, _)| self.files.contains_key(p))?;
+        let (key, scale) = self.locate(reference?)?;
         let path = &self.files[&key];
         let cache_key = path.to_string_lossy().to_lowercase();
         let loaded = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&cache_key).cloned();
@@ -377,6 +410,36 @@ impl Skin {
             frames: vec![],
             path: Some(loaded.path.clone()),
         })
+    }
+
+    // the file a reference resolves to and its scale, without reading it
+    fn locate(&self, reference: &str) -> Option<(String, f64)> {
+        let reference = reference.trim();
+        let reference = reference.strip_prefix(['"', '\'']).unwrap_or(reference);
+        let reference = reference.strip_suffix(['"', '\'']).unwrap_or(reference);
+        let clean = normalize(reference);
+        if clean.is_empty() || clean.contains("..") {
+            return None;
+        }
+        let ext = clean.rfind('.').map(|i| &clean[i + 1..]).filter(|e| !e.is_empty() && e.bytes().all(|c| c.is_ascii_alphanumeric()));
+        let (base, exts) = match ext {
+            Some(e) => (&clean[..clean.len() - e.len() - 1], vec![e.to_ascii_lowercase()]),
+            None => (clean.as_str(), vec!["png".into(), "jpg".into(), "jpeg".into()]),
+        };
+        let scaled = base.to_ascii_lowercase().ends_with("@2x");
+        let mut candidates = vec![];
+        for e in &exts {
+            if !scaled {
+                candidates.push((format!("{base}@2x.{e}"), 2.0));
+            }
+            candidates.push((format!("{base}.{e}"), if scaled { 2.0 } else { 1.0 }));
+        }
+        candidates.into_iter().map(|(p, s)| (normalize(&p).to_lowercase(), s)).find(|(p, _)| self.files.contains_key(p))
+    }
+
+    // the block names no image for `key` and nothing ships under `fallback`, so the game draws its own
+    fn leaves(&self, block: &Block, key: &str, fallback: &str) -> bool {
+        !block.contains_key(key) && self.locate(fallback).is_none() && self.locate(&format!("{fallback}-0")).is_none()
     }
 
     fn resolve_str(&self, reference: &str) -> Option<Asset> {
@@ -438,6 +501,17 @@ fn read(path: &Path) -> Option<Option<Raw>> {
         return Some(tiff(&bytes).map(|(rgba, w, h)| Raw { rgba, w, h, nearest: true }));
     }
     Some(decode(&bytes).map(|(rgba, w, h)| Raw::new(rgba, w, h)))
+}
+
+// art built into Hashi, an @2x png
+pub(super) fn embedded(bytes: &[u8]) -> Option<Asset> {
+    let (rgba, w, h) = decode(bytes)?;
+    let (image, width, height, source_height) = texture(Raw::new(rgba, w, h))?;
+    Some(Asset { width: Some(width), height: Some(height), source_height, scale: 2.0, image: Some(image), frames: vec![], path: None })
+}
+
+pub(super) fn raw_of(bytes: &[u8]) -> Option<Raw> {
+    decode(bytes).map(|(rgba, w, h)| Raw::new(rgba, w, h))
 }
 
 pub(super) fn raw(path: &Path) -> Option<Raw> {
@@ -663,7 +737,7 @@ pub(super) fn tiff(b: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 
 // stable's default column layout, 1 and 2 mirrored from the edges in with S in the middle of odd
 // keymodes: 4K is 1,2,2,1 and 7K is 1,2,1,S,1,2,1
-fn default_suffix(keys: usize, col: usize) -> &'static str {
+pub(super) fn default_suffix(keys: usize, col: usize) -> &'static str {
     if keys % 2 == 1 && col == keys / 2 {
         return "S";
     }
@@ -698,8 +772,16 @@ fn opaque(c: Option<Rgba>) -> Option<Rgba> {
     c.filter(|c| c[3] == 255)
 }
 
-fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Profile, keys: usize) -> (Profile, usize) {
-    let widths = number_list(block.get("ColumnWidth"));
+fn build(skin: &Skin, block: &Block, ini: &ini::Ini, base: &Profile, keys: usize) -> (Profile, usize) {
+    let fonts = &ini.fonts;
+    // the game's column is 30 wide wherever the list doesn't reach, and entries past the last column
+    // are ignored
+    let listed = number_list(block.get("ColumnWidth"));
+    let widths: Vec<f64> = if block.contains_key("ColumnWidth") {
+        (0..keys).map(|c| listed.get(c).copied().unwrap_or(UNSET_COLUMN_WIDTH)).collect()
+    } else {
+        vec![]
+    };
     let spacings = number_list(block.get("ColumnSpacing"));
     let line_widths = match block.get("ColumnLineWidth") {
         Some(raw) => {
@@ -715,19 +797,12 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
     } else {
         column_styles.iter().map(|s| clamp_int(s.or(block_style).unwrap_or(1.0), 0.0, 2.0)).collect()
     };
-    let column_width = clamp_int(
-        widths.first().copied().or_else(|| opt_number(block.get("ColumnWidth"))).unwrap_or(base.column_width),
-        20.0,
-        160.0,
-    );
-    let column_spacing = clamp_int(
-        spacings.first().copied().or_else(|| opt_number(block.get("ColumnSpacing"))).unwrap_or(base.column_spacing),
-        0.0,
-        SPACING_MAX,
-    );
+    let column_width = clamp_int(widths.first().copied().unwrap_or(UNSET_COLUMN_WIDTH), 20.0, 160.0);
+    // unset is 0 in game
+    let column_spacing = clamp_int(spacings.first().copied().or_else(|| opt_number(block.get("ColumnSpacing"))).unwrap_or(0.0), 0.0, SPACING_MAX);
     let smallest = widths.iter().copied().reduce(f64::min);
-    let note_height_scale =
-        clamp_int(opt_number(block.get("WidthForNoteHeightScale")).or(smallest).unwrap_or(column_width), 10.0, 200.0);
+    let declared_scale = opt_number(block.get("WidthForNoteHeightScale")).filter(|v| *v != 0.0);
+    let note_height_scale = clamp_int(declared_scale.or(smallest).unwrap_or(column_width), 10.0, 200.0);
     let tap_colors: Vec<Option<Rgba>> = (0..keys).map(|i| base.tap_colors.get(i).copied().flatten()).collect();
     let head_colors: Vec<Option<Rgba>> = (0..keys).map(|i| base.head_colors.get(i).copied().flatten()).collect();
 
@@ -751,6 +826,54 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
         columns.push(column);
     }
 
+    let leaves = |key: String, fallback: String| skin.leaves(block, &key, &fallback);
+    let per_column = |bits: &dyn Fn(usize, &str) -> u8| -> Vec<u8> {
+        let list: Vec<u8> = (0..keys).map(|c| bits(c, default_suffix(keys, c))).collect();
+        if list.iter().any(|b| *b != 0) {
+            list
+        } else {
+            vec![]
+        }
+    };
+    let default_keys = per_column(&|c, s| {
+        (if leaves(format!("KeyImage{c}"), format!("mania-key{s}")) { KEY_IDLE } else { 0 })
+            | (if leaves(format!("KeyImage{c}D"), format!("mania-key{s}D")) { KEY_PRESSED } else { 0 })
+    });
+    let default_notes = per_column(&|c, s| {
+        (if leaves(format!("NoteImage{c}"), format!("mania-note{s}")) { NOTE_TAP } else { 0 })
+            | (if leaves(format!("NoteImage{c}H"), format!("mania-note{s}H")) { NOTE_HEAD } else { 0 })
+            | (if leaves(format!("NoteImage{c}L"), format!("mania-note{s}L")) { NOTE_BODY } else { 0 })
+    });
+    let default_stage = [
+        (STAGE_LEFT, "StageLeft", "mania-stage-left"),
+        (STAGE_RIGHT, "StageRight", "mania-stage-right"),
+        (STAGE_HINT, "StageHint", "mania-stage-hint"),
+        (STAGE_LIGHT, "StageLight", "mania-stage-light"),
+        (STAGE_LIGHTING, "LightingN", "lightingN"),
+        (STAGE_LIGHTING_HOLD, "LightingL", "lightingL"),
+    ]
+    .iter()
+    .filter(|(_, key, fallback)| skin.leaves(block, key, fallback))
+    .fold(0, |bits, (bit, _, _)| bits | bit);
+    let scales = |declared: &str| -> Vec<f64> {
+        let declared = number_list(block.get(declared));
+        (0..keys)
+            .map(|c| {
+                let width = [declared.get(c), listed.get(c)].into_iter().flatten().copied().find(|w| *w != 0.0).unwrap_or(UNSET_COLUMN_WIDTH);
+                if ini.version < 2.5 {
+                    1.0
+                } else {
+                    let s = width / UNSET_COLUMN_WIDTH;
+                    if s.is_finite() && s > 0.0 {
+                        s.min(40.0)
+                    } else {
+                        1.0
+                    }
+                }
+            })
+            .collect()
+    };
+
     let hit = |key: &str| {
         let reference = get(block, key);
         let name = format!("mania-hit{}", &key[3..]);
@@ -761,8 +884,9 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
     };
     let mut judgements: Vec<Option<Asset>> = vec![None];
     judgements.extend(["Hit300g", "Hit300", "Hit200", "Hit100", "Hit50", "Hit0"].map(hit));
-    // the max judgement as the skin defines it; hit300 only stands in when there is no 300g file
-    let judgement = judgements[1].clone().or_else(|| judgements[2].clone());
+    // the max judgement as the skin defines it; one that ships none gets the game's
+    let judgement = judgements[1].clone();
+    let marker = skin.with_defaults(None, "scorebar-marker");
 
     let stage = Stage {
         left: skin.with_defaults(get(block, "StageLeft"), "mania-stage-left"),
@@ -770,11 +894,15 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
         bottom: skin.with_defaults(get(block, "StageBottom"), "mania-stage-bottom"),
         hint: skin.with_defaults(get(block, "StageHint"), "mania-stage-hint"),
         light: skin.with_defaults(get(block, "StageLight"), "mania-stage-light"),
-        lighting: skin
-            .with_defaults(get(block, "LightingN"), "lightingN")
-            .or_else(|| skin.with_defaults(get(block, "LightingL"), "lightingL")),
-        lighting_widths: number_list(block.get("LightingNWidth")).into_iter().take(keys).map(|w| w.clamp(1.0, 400.0)).collect(),
+        // animated from "-N" frames, which outrank a static copy
+        lighting: skin.animated(get(block, "LightingN"), "lightingN"),
+        lighting_hold: skin.animated(get(block, "LightingL"), "lightingL"),
         light_colors: (0..keys).map(|i| color(block.get(&format!("ColourLight{}", i + 1)))).collect(),
+        scorebar_bg: skin.with_defaults(None, "scorebar-bg"),
+        scorebar_colour: skin.with_defaults(None, "scorebar-colour"),
+        marker_new: marker.is_some(),
+        // what older skins name the marker
+        scorebar_marker: marker.or_else(|| skin.with_defaults(None, "scorebar-ki")),
     };
 
     // stable's ComboPrefix defaults to "score", and a FontCombo pointing at digits that aren't
@@ -788,14 +916,18 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
             prefixes.push(p);
         }
     }
+    let overlap = clamp_int(opt_number(fonts.get("ComboOverlap")).unwrap_or(0.0), -80.0, 80.0);
     let combo = prefixes.iter().find_map(|p| {
         let digits: Vec<Option<Asset>> = (0..10).map(|d| skin.resolve_str(&format!("{p}-{d}"))).collect();
         let x = skin.resolve_str(&format!("{p}-x"));
-        (digits.iter().any(Option::is_some) || x.is_some()).then(|| Combo {
-            overlap: clamp_int(opt_number(fonts.get("ComboOverlap")).unwrap_or(0.0), -80.0, 80.0),
-            digits,
-        })
+        (digits.iter().any(Option::is_some) || x.is_some()).then(|| (p.to_string(), Combo { overlap, digits }))
     });
+    let shipped = combo.as_ref().map_or(0, |(_, c)| c.digits.iter().flatten().count());
+    let default_combo = (fonts.get("ComboPrefix").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("score").eq_ignore_ascii_case("score")
+        && combo.as_ref().is_none_or(|(p, _)| p.eq_ignore_ascii_case("score"))
+        && shipped < 10)
+        .then_some(overlap);
+    let combo = combo.map(|(_, c)| c);
 
     let score_prefix = fonts.get("ScorePrefix").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("score").to_string();
     let score_font = Some(ScoreFont {
@@ -815,7 +947,7 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
         head_colors,
         column_width,
         column_spacing,
-        column_widths: widths.iter().take(MAX_KEYS).map(|w| w.clamp(20.0, 160.0)).collect(),
+        column_widths: widths.iter().map(|w| w.clamp(20.0, 160.0)).collect(),
         column_spacings: spacings.iter().take(MAX_KEYS).map(|s| clamp_int(*s, 0.0, SPACING_MAX)).collect(),
         line_widths,
         line_color: color_alpha(block.get("ColourColumnLine")),
@@ -836,7 +968,11 @@ fn build(skin: &Skin, block: &Block, fonts: &HashMap<String, String>, base: &Pro
         body_styles,
         lazer_bodies: false,
         combo_scale: base.combo_scale,
+        combo_hold: Some(color(block.get("ColourHold")).unwrap_or(hex(STABLE_COMBO_HOLD))),
         note_height_scale,
+        leaves: Leaves { keys: default_keys, notes: default_notes, stage: default_stage, combo: default_combo },
+        lighting_scales: scales("LightingNWidth"),
+        hold_lighting_scales: scales("LightingLWidth"),
         columns,
         judgement,
         judgements,
@@ -905,14 +1041,14 @@ pub(super) fn import_from(skin: &Skin, keys: usize) -> Result<(Settings, Profile
     let selected = blocks.iter().find(|(k, _)| *k == keys).unwrap_or(&blocks[0]);
 
     let default_base = |k: usize| if k == 4 { Profile::default_4k() } else { Profile::base(hex("#9cf2ae"), hex("#dfffe6"), 50.0, 0.0, 50.0) };
-    let declared = |k: usize| blocks.iter().find(|(bk, _)| *bk == k).map(|(_, b)| build(skin, b, &parsed.fonts, &default_base(k), k).0);
+    let declared = |k: usize| blocks.iter().find(|(bk, _)| *bk == k).map(|(_, b)| build(skin, b, &parsed, &default_base(k), k).0);
     // stable plays undeclared keymodes from the default filenames, so a 4K-only skin still has
     // its art on 7K
     let mut kept = true;
     let mut profile = match declared(keys) {
         Some(p) => p,
         None => {
-            let (p, found) = build(skin, &Block::new(), &parsed.fonts, &default_base(keys), keys);
+            let (p, found) = build(skin, &Block::new(), &parsed, &default_base(keys), keys);
             kept = found > 0 || keys == 4;
             if found > 0 {
                 p
@@ -944,11 +1080,12 @@ pub(super) fn import_from(skin: &Skin, keys: usize) -> Result<(Settings, Profile
     }
 
     let block = selected.1;
+    // where the keymode sets none the game's own, as the profile's is the keymode's
     let settings = Settings {
         upscroll: block.get("UpsideDown").is_some_and(|v| v == "1"),
-        hit_position: stage_position(block.get("HitPosition")).unwrap_or(48.0),
-        score_position: stage_position(block.get("ScorePosition")).unwrap_or(438.0),
-        combo_position: hud.and_then(|h| h.position).or_else(|| stage_position(block.get("ComboPosition"))).unwrap_or(485.0),
+        hit_position: hit_from_ini(UNSET_HIT_POSITION),
+        score_position: hit_from_ini(UNSET_SCORE_POSITION),
+        combo_position: hud.and_then(|h| h.position).unwrap_or(hit_from_ini(UNSET_COMBO_POSITION)),
         ln_body_color: color(block.get("ColourHold")).unwrap_or(hex("#8b8b93")),
     };
     Ok((settings, profile))

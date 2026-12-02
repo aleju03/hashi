@@ -286,11 +286,13 @@ function skinLayers(live) {
     skinOps(ctx, ops, images);
     return canvas;
   };
-  live.layers = { base: layer(s.base), hint: layer(s.hint), line: layer(s.line), over: layer(s.over), top: layer(s.top) };
+  live.layers = { base: layer(s.base), hint: layer(s.hint), line: layer(s.line), over: layer(s.over), judge: layer(s.judge ?? []), top: layer(s.top) };
+  if (s.topHold?.length) live.layers.topHold = layer(s.topHold);
   live.keyBoxes = s.columns.map((c) => skinOpsBox(c.keyUp));
 }
 
-function skinDraw(live, holds, taps, pressed) {
+// lit: the columns a note just landed in, held: the ones holding a long note
+function skinDraw(live, holds, taps, pressed, lit = [], held = []) {
   const { scene: s, images, ctx, layers, k } = live;
   const notes = [];
   const hits = [];
@@ -303,24 +305,40 @@ function skinDraw(live, holds, taps, pressed) {
   ctx.setTransform(k, 0, 0, k, 0, 0);
   ctx.clearRect(0, 0, s.width, s.height);
   stack(layers.base);
-  s.columns.forEach((c, i) => pressed[i] && skinOps(ctx, c.light, images));
   stack(layers.hint);
+  stack(layers.line);
+  s.columns.forEach((c, i) => pressed[i] && skinOps(ctx, c.light, images));
   if (s.keysUnderNotes) keys();
   skinOps(ctx, notes, images);
-  stack(layers.line);
   if (!s.keysUnderNotes) keys();
   stack(layers.over);
   skinSidePictures(ctx);
-  s.columns.forEach((c, i) => pressed[i] && skinOps(ctx, c.lighting, images));
-  stack(layers.top);
+  // lazer draws the judgement under the hit lighting, stable over it
+  if (s.lazerBodies) skinJudgement(live);
+  s.columns.forEach((c, i) => held[i] && skinOps(ctx, c.lightingHold ?? [], images));
+  s.columns.forEach((c, i) => lit[i] && skinOps(ctx, c.lighting, images));
+  if (!s.lazerBodies) skinJudgement(live);
+  stack(held.some(Boolean) && layers.topHold ? layers.topHold : layers.top);
   skinPickMarks(ctx);
   skinSideMarks(ctx);
+}
+
+// the MAX judgement, or the one being edited (1 MAX to 6 MISS) while the judgements are
+function skinJudgement(live) {
+  const { scene: s, ctx, images, layers } = live;
+  const g = live.judgement ? s.hud?.judgements?.[live.judgement] : null;
+  if (!g) return ctx.drawImage(layers.judge, 0, 0, s.width, s.height);
+  const image = images[g.s];
+  if (image) ctx.drawImage(image, s.hud.x - g.w / 2, s.hud.judgementY - g.h / 2, g.w, g.h);
 }
 
 function skinFrozen(live) {
   const { frozen } = live.scene;
   live.scene.columns.forEach((_, i) => (live.pressed[i] = i === frozen.pressed));
-  skinDraw(live, frozen.holds, frozen.taps, live.pressed);
+  const hold = frozen.holds.find((h) => h.c === frozen.pressed && h.t <= 0);
+  const landed = hold?.t === 0 || frozen.taps.some((t) => t.c === frozen.pressed && t.t === 0);
+  const only = (on) => live.scene.columns.map((_, i) => on && i === frozen.pressed);
+  skinDraw(live, frozen.holds, frozen.taps, live.pressed, only(landed), only(!!hold));
 }
 
 function skinRandom(seed) {
@@ -573,12 +591,16 @@ function skinStep(live, scroll) {
   chart.until(now + (s.height * 1.5) / speed);
   chart.notes = chart.notes.filter((n) => (n.e ?? n.t + SKIN_TAP_PRESS_MS) >= now);
   const pressed = live.pressed;
+  const lit = s.columns.map(() => false);
+  const held = s.columns.map(() => false);
   s.columns.forEach((_, i) => (pressed[i] = false));
   const holds = [];
   const taps = [];
   for (const n of chart.notes) {
+    // a landing note glows for as long as its key shows pressed
+    if (n.t <= now && now - n.t < SKIN_TAP_PRESS_MS) lit[n.c] = true;
     if (n.e != null) {
-      if (n.t <= now) pressed[n.c] = true;
+      if (n.t <= now) pressed[n.c] = held[n.c] = true;
       // a hold being held sticks to the line while its body drains through it
       holds.push({ c: n.c, head: s.hitY - Math.max(0, n.t - now) * speed, tail: s.hitY - (n.e - now) * speed, t: n.t - now });
     } else if (n.t <= now) {
@@ -588,7 +610,7 @@ function skinStep(live, scroll) {
     }
   }
   taps.sort((a, b) => a.y - b.y);
-  skinDraw(live, holds, taps, pressed);
+  skinDraw(live, holds, taps, pressed, lit, held);
 }
 
 const SKIN_CUT_STEP = 5;
@@ -619,6 +641,10 @@ function skinFresh() {
     shapes: {},
     // each a list of pictures, see skin-sides.js, null keeping the skin's own
     sides: { left: null, right: null }, sideWhich: "left", sideAt: null, sideAlso: [],
+    // each MAX to MISS: another picture, hidden, a color; and one size for all of them in percent
+    judgements: { swap: [], hide: [], colors: [], scale: null },
+    // which judgements the Judgements tab works on, 0 MAX to 5 MISS
+    judgeSel: [],
   };
 }
 
@@ -662,6 +688,11 @@ function skinEditsJson(page) {
       const one = Object.fromEntries(swapped.filter(([, cols]) => cols[c]).map(([part, cols]) => [part, cols[c]]));
       return Object.keys(one).length ? one : null;
     });
+  }
+  const j = e.judgements;
+  if (j && (j.swap.some(Boolean) || j.hide.some(Boolean) || j.colors.some(Boolean) || j.scale != null)) {
+    const six = (list) => Array.from({ length: 6 }, (_, i) => list[i] ?? null);
+    out.judgements = { swap: six(j.swap), hide: six(j.hide).map(Boolean), colors: six(j.colors), scale: j.scale == null ? null : j.scale / 100 };
   }
   const sides = ["left", "right", "over"].filter((s) => e.sides?.[s]);
   if (sides.length) out.sides = Object.fromEntries(sides.map((s) => [s, e.sides[s]]));
@@ -728,11 +759,12 @@ function skinRestored(state) {
   // what older saves kept for picking is dropped, a restored edit starts with nothing picked
   for (const k of ["picks", "parts", "swapPart", "swapCols"]) delete e[k];
   e.sel = [];
+  e.judgeSel = [];
   return e;
 }
 
 // which columns and parts are picked isn't an edit, going back leaves it as it is
-const SKIN_PICKS = ["sel", "sideWhich", "sideAt", "sideAlso"];
+const SKIN_PICKS = ["sel", "sideWhich", "sideAt", "sideAlso", "judgeSel"];
 const SKIN_HISTORY_KEPT = 100;
 
 const skinHistory = (page) => ((page.history ??= {})[page.keys] ??= { undo: [], redo: [] });
@@ -1128,6 +1160,7 @@ function skinParts(page) {
     return m ? [m[1].toLowerCase(), img.path.toLowerCase()] : [];
   }));
   const shown = (img) => {
+    if (img.roles?.includes("judgement") && !used(img)) return false;
     const font = fonts.has(img.path.toLowerCase()) || img.frames === 10 || SKIN_FONT.test(img.path.split(/[\\/]/).pop());
     if (font && !used(img)) return false;
     if (!page.blanks.has(img.path)) return true;
@@ -1160,6 +1193,113 @@ function skinParts(page) {
       rest.length > 0 && el("button", { class: "link skin-others", onclick: () => { page.otherImages = !page.otherImages; render(); } },
         `${page.otherImages ? "Hide" : "Show"} other images (${rest.length})`),
       page.otherImages && grouped(rest))));
+}
+
+const SKIN_JUDGEMENTS = ["MAX", "300", "200", "100", "50", "MISS"];
+const SKIN_JUDGE_STEP = 5;
+const SKIN_JUDGE_MIN = 25;
+const SKIN_JUDGE_MAX = 400;
+
+// each picked judgement is set to the same
+function skinJudgeSet(page, key, value) {
+  skinChange(page, (x) => {
+    for (const j of x.judgeSel) x.judgements[key][j] = value;
+  });
+}
+
+async function skinJudgeUpload(page, file) {
+  page.judgeError = null;
+  page.judgeBusy = true;
+  render();
+  try {
+    const res = await fetch(`${BRIDGE}/skin/upload`, { method: "POST", body: file });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? "Couldn't add the picture.");
+    if (skinPage === page) skinJudgeSet(page, "swap", body.src);
+  } catch (e) {
+    page.judgeError = e.message === "Failed to fetch" ? "Lost Hashi's helper." : e.message;
+  }
+  page.judgeBusy = false;
+  if (skinPage === page) render();
+}
+
+function skinJudgements(page) {
+  const e = skinEdit(page);
+  const j = e.judgements;
+  const s = page.live.scene;
+  const sel = e.judgeSel;
+  // the preview shows the first one picked in place of MAX
+  page.live.judgement = sel.length ? sel[0] + 1 : null;
+  const tile = (i) => {
+    const g = s.hud?.judgements?.[i + 1];
+    const img = g && page.live.images[g.s];
+    const on = sel.includes(i);
+    return el("button", {
+      class: `skin-thumb skin-judge${on ? " on" : ""}`,
+      title: `${SKIN_JUDGEMENTS[i]}. Shift picks more`,
+      onclick: (ev) => skinChange(page, (x) => {
+        x.judgeSel = ev.shiftKey ? (on ? x.judgeSel.filter((k) => k !== i) : [...x.judgeSel, i]) : [i];
+      }),
+    }, j.hide[i] || !img || g.w < 2 ? el("span", { class: "skin-judge-none" }, "Hidden") : el("img", { src: img.src, alt: "" }),
+    el("span", { class: "skin-judge-name" }, SKIN_JUDGEMENTS[i]));
+  };
+  const all = (key, value) => sel.length > 0 && sel.every((i) => (j[key][i] ?? null) === value);
+  const hidden = all("hide", true);
+  const list = page.images?.list;
+  const own = (i) => s.ownJudgements?.[i] ?? null;
+  const picture = (path) => skinJudgeSet(page, "swap", path);
+  const inUse = (i) => j.swap[i] ?? own(i);
+  const thumb = (img) => el("button", {
+    class: `skin-thumb${sel.length && sel.every((i) => skinSame(inUse(i), img.path)) ? " on" : ""}`,
+    title: `${img.path}${img.frames > 1 ? `, ${img.frames} frames` : ""}`,
+    onclick: () => picture(img.path),
+  }, el("img", {
+    src: `${BRIDGE}/skin/thumb?path=${encodeURIComponent(img.path)}&at=${page.stamp}`, alt: "", loading: "lazy",
+    onerror: (ev) => ev.target.parentNode.classList.add("empty"),
+  }));
+  const judging = (list ?? []).filter((img) => img.roles?.includes("judgement"));
+  const others = (list ?? []).filter((img) => !img.roles?.includes("judgement"));
+  const first = sel[0];
+  const scale = j.scale ?? 100;
+  const setScale = (v) => skinChange(page, (x) => (x.judgements.scale = v === 100 ? null : v));
+  page.judgeFile ??= el("input", {
+    type: "file", accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp", hidden: true,
+    onchange: (ev) => {
+      const file = ev.target.files?.[0];
+      ev.target.value = "";
+      if (file) skinJudgeUpload(page, file);
+    },
+  });
+  return part("skin-judgements", null,
+    el("p", { class: "caption" }, "Pick a judgement to change, Shift picks more. Size goes for all of them."),
+    el("div", { class: "skin-tools" },
+      skinStepper("Size", `${scale}%`, scale <= SKIN_JUDGE_MIN, scale >= SKIN_JUDGE_MAX,
+        () => setScale(Math.max(SKIN_JUDGE_MIN, scale - SKIN_JUDGE_STEP)), () => setScale(Math.min(SKIN_JUDGE_MAX, scale + SKIN_JUDGE_STEP))),
+      scale !== 100 && el("button", { class: "link", onclick: () => setScale(100) }, "Reset")),
+    el("div", { class: "skin-judges" }, SKIN_JUDGEMENTS.map((_, i) => tile(i))),
+    sel.length > 0 && [
+      el("div", { class: "skin-tools" },
+        segs([[false, "Shown"], [true, "Hidden"]], hidden, (v) => skinJudgeSet(page, "hide", v || null), "Hidden shows nothing for it in game")),
+      !hidden && [
+        el("div", { class: "skin-paint" },
+          skinWheelNode(page, "judge", j.colors[first] ?? "#ffffff", (color) => skinJudgeSet(page, "colors", color)),
+          el("div", { class: "skin-swatches palette" },
+            SKIN_PALETTE.map((color) => el("button", { class: "skin-swatch", style: `--swatch: ${color}`, title: color, onclick: () => skinJudgeSet(page, "colors", color) })),
+            el("button", { class: "skin-swatch none", title: "Its own colors", onclick: () => skinJudgeSet(page, "colors", null) }, "–"))),
+        el("div", { class: "skin-tools" },
+          el("button", { class: "link", disabled: page.judgeBusy, onclick: () => page.judgeFile.click() }, page.judgeBusy ? "Adding the picture…" : "Use a picture from your computer"),
+          page.judgeFile),
+        page.judgeError && el("p", { class: "status bad" }, page.judgeError),
+        !list ? el("p", { class: "caption" }, "Finding the skin's images…") : el("div", { class: "skin-thumbs", onwheel: skinListWheel },
+          el("button", { class: `skin-thumb own${sel.every((i) => !j.swap[i]) ? " on" : ""}`, title: "The skin's own, or osu!'s where the skin has none", onclick: () => picture(null) }, "The skin's own"),
+          sel.some((i) => j.swap[i]?.startsWith("upload:")) && el("button", { class: "skin-thumb on", title: "Your picture" },
+            el("img", { src: `${BRIDGE}/skin/upload/${j.swap[sel.find((i) => j.swap[i]?.startsWith("upload:"))].slice(7)}.png`, alt: "" })),
+          judging.map(thumb),
+          others.length > 0 && el("button", { class: "link skin-others", onclick: () => { page.otherImages = !page.otherImages; render(); } },
+            `${page.otherImages ? "Hide" : "Show"} other images (${others.length})`),
+          page.otherImages && others.map(thumb)),
+      ],
+    ]);
 }
 
 const SKIN_WIDTH_STEP = 5;
@@ -1526,6 +1666,8 @@ function skinOwnEdits(json) {
 }
 
 function skinEditor(page) {
+  // the preview shows MAX unless a judgement is being edited
+  if ((page.tab ?? "lns") !== "judgements") page.live.judgement = null;
   const json = skinEditsJson(page);
   const changed = !!skinOwnEdits(json);
   const differs = skinOwnEdits(json) !== skinOwnEdits(skinApplied(page))
@@ -1534,7 +1676,7 @@ function skinEditor(page) {
   const h = skinHistory(page);
   return el("div", { class: "skin-editor" },
     el("div", { class: "skin-tools skin-tabs" },
-      segs([["lns", "Long notes"], ["parts", "Parts"], ["colours", "Colors"], ["stage", "Stage"], ["sides", "Sides"]], tab, (t) => { page.tab = t; page.canvas.style.cursor = ""; render(); }, "Edit"),
+      segs([["lns", "Long notes"], ["parts", "Parts"], ["colours", "Colors"], ["stage", "Stage"], ["sides", "Sides"], ["judgements", "Judgements"]], tab, (t) => { page.tab = t; page.canvas.style.cursor = ""; render(); }, "Edit"),
       el("div", { class: "segs skin-undo" },
         el("button", { class: "seg", disabled: !h.undo.length, title: "Undo (Ctrl+Z)", onclick: () => skinUndo(page, true) }, "Undo"),
         el("button", { class: "seg", disabled: !h.redo.length, title: "Redo (Ctrl+Y)", onclick: () => skinUndo(page, false) }, "Redo"),
@@ -1543,7 +1685,7 @@ function skinEditor(page) {
           // the picked columns stay picked
           onclick: () => skinChange(page, (x) => Object.assign(x, skinFresh(), Object.fromEntries(SKIN_PICKS.map((k) => [k, x[k]])))),
         }, "Reset all"))),
-    tab === "lns" ? skinLongNotes(page) : tab === "parts" ? skinParts(page) : tab === "stage" ? skinStage(page) : tab === "sides" ? skinSides(page) : skinColours(page),
+    tab === "lns" ? skinLongNotes(page) : tab === "parts" ? skinParts(page) : tab === "stage" ? skinStage(page) : tab === "sides" ? skinSides(page) : tab === "judgements" ? skinJudgements(page) : skinColours(page),
     page.info?.stored && !page.info.saves
       ? [el("div", { class: "skin-tools apply" },
         skinNameField(page),

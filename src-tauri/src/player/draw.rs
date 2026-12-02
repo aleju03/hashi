@@ -11,6 +11,10 @@ const POP_HOLD_MS: f64 = 80.0;
 const POP_FADE_MS: f64 = 80.0;
 const COMBO_POP_MS: f64 = 300.0;
 const COMBO_POP_SCALE: f64 = 1.4;
+// a skin's judgement as lazer's LegacyManiaJudgementPiece moves it, following stable: it pops to full
+// size for an instant, then rests at REST (the size the scene gives it) until it fades
+const SKIN_POP_MS: f64 = 220.0;
+const SKIN_POP_REST: f64 = 0.7;
 // a skin without judgement art gets mania-hub's words and colours
 const JUDGEMENT_TEXT: [(&str, [f64; 3]); 7] = [
     ("", [1.0, 1.0, 1.0]),
@@ -59,6 +63,7 @@ struct Column {
     key_up: Vec<Op>,
     key_down: Vec<Op>,
     lighting: Vec<Op>,
+    lighting_hold: Vec<Op>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +75,8 @@ struct Glyph {
 
 struct ComboFont {
     digits: Vec<Option<Glyph>>,
+    // the digits in ColourHold, for while a hold is held; empty where the combo isn't tinted
+    hold: Vec<Option<usize>>,
     cell: f64,
     overlap: f64,
     y: f64,
@@ -122,6 +129,8 @@ pub struct Stage {
     hint: Vec<Op>,
     line: Vec<Op>,
     over: Vec<Op>,
+    // the MAX judgement of a still, which lazer draws under the hit lighting and stable over it
+    judge: Vec<Op>,
     top: Vec<Op>,
     columns: Vec<Column>,
     hud: Option<Hud>,
@@ -214,6 +223,7 @@ impl Stage {
                         key_up: ops(&c["keyUp"]),
                         key_down: ops(&c["keyDown"]),
                         lighting: ops(&c["lighting"]),
+                        lighting_hold: ops(&c["lightingHold"]),
                     })
                     .collect()
             })
@@ -225,6 +235,7 @@ impl Stage {
             judgements: h["judgements"].as_array().map(|a| a.iter().map(glyph).collect()).unwrap_or_default(),
             combo: h.get("combo").filter(|c| c.is_object()).map(|c| ComboFont {
                 digits: c["digits"].as_array().map(|a| a.iter().map(glyph).collect()).unwrap_or_default(),
+                hold: c["hold"].as_array().map(|a| a.iter().map(|s| s.as_u64().map(|s| s as usize)).collect()).unwrap_or_default(),
                 cell: f(&c["cell"]),
                 overlap: f(&c["overlap"]),
                 y: f(&c["y"]),
@@ -262,6 +273,7 @@ impl Stage {
             hint: ops(&json["hint"]),
             line: ops(&json["line"]),
             over: ops(&json["over"]),
+            judge: ops(&json["judge"]),
             top: ops(&json["top"]),
             columns,
             hud,
@@ -309,6 +321,8 @@ pub struct Overlay {
     pub combo: u32,
     pub combo_at: f64,
     pub acc: Option<f64>,
+    // a hold is held, which stable tints the combo for
+    pub holding: bool,
 }
 
 // scene units to screen pixels: k pixels a unit, from (ox, oy)
@@ -481,17 +495,18 @@ impl Pen<'_> {
         }
     }
 
-    // skin.js's skinDraw. lit: the columns showing hit lighting
-    pub fn stage(&mut self, holds: &[Hold], taps: &[Tap], pressed: &[bool], lit: &[bool], hud: bool) {
+    // skin.js's skinDraw. lit: the columns a note just landed in, held: the ones holding a long note
+    pub fn stage(&mut self, holds: &[Hold], taps: &[Tap], pressed: &[bool], lit: &[bool], held: &[bool], hud: bool) {
         let s = self.stage;
         let on = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
         self.ops(&s.base);
+        self.ops(&s.hint);
+        self.ops(&s.line);
         for (i, c) in s.columns.iter().enumerate() {
             if on(pressed, i) {
                 self.ops(&c.light);
             }
         }
-        self.ops(&s.hint);
         let keys = |pen: &mut Self| {
             for (i, c) in s.columns.iter().enumerate() {
                 pen.ops(if on(pressed, i) { &c.key_down } else { &c.key_up });
@@ -506,17 +521,27 @@ impl Pen<'_> {
         for t in taps {
             self.tap(t.c, t.y, t.t);
         }
-        self.ops(&s.line);
         if !s.keys_under_notes {
             keys(self);
         }
         self.ops(&s.over);
+        if !hud && s.lazer_bodies {
+            self.ops(&s.judge);
+        }
+        for (i, c) in s.columns.iter().enumerate() {
+            if on(held, i) {
+                self.ops(&c.lighting_hold);
+            }
+        }
         for (i, c) in s.columns.iter().enumerate() {
             if on(lit, i) {
                 self.ops(&c.lighting);
             }
         }
         if !hud {
+            if !s.lazer_bodies {
+                self.ops(&s.judge);
+            }
             self.ops(&s.top);
         }
     }
@@ -543,20 +568,17 @@ impl Pen<'_> {
         if let Some(hud) = &s.hud {
             if let Some(pop) = &o.pop {
                 let since = (o.now - pop.t).max(0.0);
-                if since < POP_MS + POP_HOLD_MS + POP_FADE_MS {
+                let glyph = hud.judgements.get(pop.j as usize).copied().flatten();
+                if let Some(g) = glyph.filter(|_| since < SKIN_POP_MS) {
+                    let (scale, alpha) = skin_pop(since, pop.j == 6);
+                    let (w, h) = (g.w * scale / SKIN_POP_REST, g.h * scale / SKIN_POP_REST);
+                    let (sw, sh) = s.sizes.get(g.s).copied().unwrap_or((1.0, 1.0));
+                    self.image(g.s, [0.0, 0.0, sw, sh], [hud.x - w / 2.0, hud.judgement_y - h / 2.0, w, h], None, None, false, alpha);
+                } else if glyph.is_none() && since < POP_MS + POP_HOLD_MS + POP_FADE_MS {
                     let alpha = 1.0 - ((since - POP_MS - POP_HOLD_MS).max(0.0) / POP_FADE_MS);
                     let scale = 0.8 + 0.2 * elastic((since / POP_MS).min(1.0));
-                    match hud.judgements.get(pop.j as usize).copied().flatten() {
-                        Some(g) => {
-                            let (w, h) = (g.w * scale, g.h * scale);
-                            let (sw, sh) = s.sizes.get(g.s).copied().unwrap_or((1.0, 1.0));
-                            self.image(g.s, [0.0, 0.0, sw, sh], [hud.x - w / 2.0, hud.judgement_y - h / 2.0, w, h], None, None, false, alpha);
-                        }
-                        None => {
-                            let (word, color) = JUDGEMENT_TEXT[(pop.j as usize).min(6)];
-                            self.text(gpu, text, word, (s.height * 0.035).max(16.0) * scale, (hud.x, hud.judgement_y), (0.5, 0.5), color, alpha, 1.0, false);
-                        }
-                    }
+                    let (word, color) = JUDGEMENT_TEXT[(pop.j as usize).min(6)];
+                    self.text(gpu, text, word, (s.height * 0.035).max(16.0) * scale, (hud.x, hud.judgement_y), (0.5, 0.5), color, alpha, 1.0, false);
                 }
             }
             if o.combo > 0 {
@@ -569,9 +591,10 @@ impl Pen<'_> {
                         if let Some(glyphs) = glyphs {
                             let n = glyphs.len() as f64;
                             let mut x = hud.x - (font.cell * n - font.overlap * (n - 1.0)) / 2.0;
-                            for g in glyphs {
+                            for (g, d) in glyphs.into_iter().zip(&digits) {
                                 let (sw, sh) = s.sizes.get(g.s).copied().unwrap_or((1.0, 1.0));
-                                self.image(g.s, [0.0, 0.0, sw, sh], [x + (font.cell - g.w) / 2.0, font.y - g.h * sy / 2.0, g.w, g.h * sy], None, None, false, 1.0);
+                                let sprite = font.hold.get(*d).copied().flatten().filter(|_| o.holding).unwrap_or(g.s);
+                                self.image(sprite, [0.0, 0.0, sw, sh], [x + (font.cell - g.w) / 2.0, font.y - g.h * sy / 2.0, g.w, g.h * sy], None, None, false, 1.0);
                                 x += font.cell - font.overlap;
                             }
                         }
@@ -726,6 +749,22 @@ fn tiles(top: f64, bottom: f64, rows: f64, full: f64, scale: f64) -> Vec<(f64, f
         }
     }
     out
+}
+
+// the scale and alpha `ms` after a skin's judgement shows
+fn skin_pop(ms: f64, miss: bool) -> (f64, f64) {
+    let fade = ((ms - 180.0) / 40.0).clamp(0.0, 1.0);
+    let alpha = (ms.max(0.0) / 20.0).min(1.0) * (1.0 - fade * fade);
+    let scale = if miss {
+        1.2 - 0.2 * (ms.max(0.0) / 100.0).min(1.0)
+    } else if ms < 40.0 {
+        0.8 + 0.2 * (ms.max(0.0) / 40.0)
+    } else if ms < 80.0 {
+        0.85 - 0.15 * ((ms - 40.0) / 40.0)
+    } else {
+        SKIN_POP_REST - 0.3 * fade * fade
+    };
+    (scale, alpha)
 }
 
 fn elastic(t: f64) -> f64 {

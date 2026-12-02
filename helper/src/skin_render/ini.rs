@@ -5,6 +5,8 @@ pub(super) type Block = HashMap<String, String>;
 pub(super) struct Ini {
     pub fonts: HashMap<String, String>,
     pub mania: Vec<Block>,
+    // skin.ini's Version, "latest" being 2.7 and none 1
+    pub version: f64,
 }
 
 // osu! fills these per-column lists slot by slot, so a key declared twice keeps whatever the
@@ -12,7 +14,8 @@ pub(super) struct Ini {
 const SLOT_LISTS: [&str; 4] = ["ColumnWidth", "ColumnSpacing", "ColumnLineWidth", "LightingNWidth"];
 
 pub(super) fn parse(text: &str) -> Ini {
-    let mut ini = Ini { fonts: HashMap::new(), mania: vec![] };
+    let mut ini = Ini { fonts: HashMap::new(), mania: vec![], version: 1.0 };
+    let mut version = None;
     let mut section = String::new();
     for raw in text.strip_prefix('\u{feff}').unwrap_or(text).split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
@@ -33,6 +36,9 @@ pub(super) fn parse(text: &str) -> Ini {
         let (key, value) = (key.trim(), value.trim());
         if key.is_empty() {
             continue;
+        }
+        if version.is_none() && key.eq_ignore_ascii_case("Version") {
+            version = Some(if value.eq_ignore_ascii_case("latest") { 2.7 } else { number(value).filter(|_| !value.is_empty()).unwrap_or(1.0) });
         }
         match section.as_str() {
             "Fonts" => {
@@ -60,6 +66,7 @@ pub(super) fn parse(text: &str) -> Ini {
             _ => {}
         }
     }
+    ini.version = version.unwrap_or(1.0);
     ini
 }
 

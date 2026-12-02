@@ -61,6 +61,40 @@ pub(crate) struct Edits {
     pub percent_width: Option<f64>,
     // StageLeft, StageRight and StageBottom drawn anew from pictures placed on the screen; None keeps the skin's
     pub sides: Sides,
+    pub judgements: Judgements,
+}
+
+// The judgements, each listed from MAX (Hit300g) to MISS (Hit0). They change what shows, which is
+// the game's own art where the skin ships none
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+pub(crate) struct Judgements {
+    // another image, as skin.ini would name it, or "upload:<id>" for one added from the computer
+    pub swap: Vec<Option<String>>,
+    // shown as nothing at all
+    pub hide: Vec<bool>,
+    pub colors: Vec<Option<String>>,
+    // all of them this many times their size
+    pub scale: Option<f64>,
+}
+
+pub(super) const JUDGEMENTS: usize = 6;
+// what each is in skin.ini and in osu!'s own art
+const JUDGEMENT_KEYS: [&str; JUDGEMENTS] = ["Hit300g", "Hit300", "Hit200", "Hit100", "Hit50", "Hit0"];
+pub(super) const JUDGEMENT_NAMES: [&str; JUDGEMENTS] = ["mania-hit300g-0", "mania-hit300", "mania-hit200", "mania-hit100", "mania-hit50", "mania-hit0"];
+
+impl Judgements {
+    fn scale(&self) -> Option<f64> {
+        self.scale.filter(|s| s.is_finite() && (s - 1.0).abs() >= 0.005).map(|s| s.clamp(0.25, 4.0))
+    }
+
+    fn swap(&self, j: usize) -> Option<&str> {
+        self.swap.get(j)?.as_deref().map(str::trim).filter(|r| !r.is_empty())
+    }
+
+    fn color(&self, j: usize) -> Option<Rgba> {
+        hex(self.colors.get(j)?.as_deref()?)
+    }
 }
 
 impl Edits {
@@ -308,7 +342,7 @@ impl Edits {
             Part::Tail => &s.tail,
             Part::Key => &s.key,
             Part::KeyDown => &s.key_down,
-            Part::StageBottom | Part::StageLeft | Part::StageRight => return None,
+            Part::StageBottom | Part::StageLeft | Part::StageRight | Part::Judgement(_) => return None,
         };
         shape.as_ref().filter(|s| s.width().is_some() || s.outline().is_some() || s.rim().is_some())
     }
@@ -326,6 +360,8 @@ pub(super) enum Part {
     StageBottom,
     StageLeft,
     StageRight,
+    // from 0, MAX, to 5, MISS
+    Judgement(usize),
 }
 
 impl Part {
@@ -340,6 +376,7 @@ impl Part {
             Part::StageBottom => "stage-bottom",
             Part::StageLeft => "stage-left",
             Part::StageRight => "stage-right",
+            Part::Judgement(_) => "judgement",
         }
     }
 
@@ -354,6 +391,7 @@ impl Part {
             Part::StageBottom => "StageBottom".into(),
             Part::StageLeft => "StageLeft".into(),
             Part::StageRight => "StageRight".into(),
+            Part::Judgement(j) => JUDGEMENT_KEYS[j.min(JUDGEMENTS - 1)].into(),
         }
     }
 }
@@ -435,7 +473,7 @@ pub(super) fn apply(p: &Profile, edits: &Edits, keys: usize, skin: &Skin, source
                 Part::Tail => &mut column.tail,
                 Part::Key => &mut column.key,
                 Part::KeyDown => &mut column.key_down,
-                Part::StageBottom | Part::StageLeft | Part::StageRight => continue,
+                Part::StageBottom | Part::StageLeft | Part::StageRight | Part::Judgement(_) => continue,
             };
             *slot = Some(asset);
             swapped.push((c, part, reference.to_string()));
@@ -555,7 +593,78 @@ pub(super) fn apply(p: &Profile, edits: &Edits, keys: usize, skin: &Skin, source
             made.push(Made { column: 0, part, frames: vec![raw], scale });
         }
     }
+    judgements(p, &mut out, &edits.judgements, skin, sources, full, &mut made, &mut swapped);
     (out, made, swapped)
+}
+
+// A swap alone points skin.ini at the other image; hidden, coloured, resized or added from the
+// computer, the judgement gets art of its own
+#[allow(clippy::too_many_arguments)]
+fn judgements(p: &Profile, out: &mut Profile, edits: &Judgements, skin: &Skin, sources: &Sources, full: bool, made: &mut Vec<Made>, swapped: &mut Vec<Swapped>) {
+    let scale = edits.scale();
+    out.judgements.resize(JUDGEMENTS + 1, None);
+    for (j, name) in JUDGEMENT_NAMES.iter().enumerate() {
+        let (swap, tint) = (edits.swap(j), edits.color(j));
+        let hide = edits.hide.get(j).copied().unwrap_or(false);
+        if swap.is_none() && tint.is_none() && scale.is_none() && !hide {
+            continue;
+        }
+        let part = Part::Judgement(j);
+        let mut put = |out: &mut Profile, raw: Raw, at: f64| {
+            let Some((image, width, height, source_height)) = load::texture(Raw::new(raw.rgba.clone(), raw.w, raw.h)) else { return };
+            out.judgements[j + 1] = Some(Asset { width: Some(width), height: Some(height), source_height, scale: at, image: Some(image), frames: vec![], path: None });
+            if full {
+                made.push(Made { column: j, part, frames: vec![raw], scale: at });
+            }
+        };
+        if hide {
+            put(out, Raw::new(vec![0; 4], 1, 1), 1.0);
+            continue;
+        }
+        let upload = swap.and_then(|s| s.strip_prefix("upload:"));
+        let swapped_in = swap.filter(|_| upload.is_none()).and_then(|r| skin.swap(r, false));
+        if let (Some(reference), Some(asset)) = (swap, &swapped_in) {
+            if tint.is_none() && scale.is_none() {
+                out.judgements[j + 1] = Some(asset.clone());
+                swapped.push((j, part, reference.to_string()));
+                continue;
+            }
+        }
+        // the art it starts from: the one swapped in, the skin's own, or the game's where the skin has none
+        let (raw, at) = match (upload, &swapped_in) {
+            (Some(id), _) => match super::uploaded(id).and_then(|path| source(sources, &path)) {
+                Some(raw) => (raw, 2.0),
+                None => continue,
+            },
+            (None, Some(asset)) => match asset.path.as_ref().and_then(|path| source(sources, path)) {
+                Some(raw) => (raw, asset.scale),
+                None => continue,
+            },
+            (None, None) => match p.judgements.get(j + 1).cloned().flatten() {
+                Some(own) => match own.path.as_ref().and_then(|path| source(sources, path)) {
+                    Some(raw) => (raw, own.scale),
+                    None => continue,
+                },
+                None if !p.lighting_scales.is_empty() => match super::defaults::raw(name) {
+                    Some(raw) => (Arc::new(raw), 2.0),
+                    None => continue,
+                },
+                None => continue,
+            },
+        };
+        let tinted = prep(&raw, tint, None, 0.0, false);
+        let sized_raw = match scale {
+            Some(s) => {
+                let (w, h) = (((tinted.w as f64 * s).round() as u32).clamp(1, load::MAX_TEXTURE), ((tinted.h as f64 * s).round() as u32).clamp(1, load::MAX_TEXTURE));
+                match sized(&tinted, w, h) {
+                    Some(img) => Raw::new(img.into_raw(), w, h),
+                    None => tinted,
+                }
+            }
+            None => tinted,
+        };
+        put(out, sized_raw, at);
+    }
 }
 
 // StageBottom's art is drawn at its own size in 480ths of the screen's height, not stretched to it
@@ -745,7 +854,7 @@ fn slot(column: &load::Column, part: Part) -> Option<&Asset> {
         Part::Tail => column.tail.as_ref(),
         Part::Key => column.key.as_ref(),
         Part::KeyDown => column.key_down.as_ref(),
-        Part::StageBottom | Part::StageLeft | Part::StageRight => None,
+        Part::StageBottom | Part::StageLeft | Part::StageRight | Part::Judgement(_) => None,
     }
 }
 
@@ -757,7 +866,7 @@ fn slot_mut(column: &mut load::Column, part: Part) -> Option<&mut Option<Asset>>
         Part::Tail => &mut column.tail,
         Part::Key => &mut column.key,
         Part::KeyDown => &mut column.key_down,
-        Part::StageBottom | Part::StageLeft | Part::StageRight => return None,
+        Part::StageBottom | Part::StageLeft | Part::StageRight | Part::Judgement(_) => return None,
     })
 }
 

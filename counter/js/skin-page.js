@@ -26,7 +26,7 @@ function openSkin(from = null) {
     keys: keys >= 4 && keys <= 10 ? keys : 4, info: null, stamp: Date.now(), loading: true, error: null,
     // kept across renders so the running preview isn't torn down by every update
     canvas: el("canvas", {
-      class: "skin-shot", width: 1280, height: 720, title: "Click to pause or play",
+      class: "skin-shot", width: 1280, height: 720,
       // a picture dragged beside the stage isn't a click on the preview
       onclick: () => (skinPage.noPause ? (skinPage.noPause = false) : skinPause(skinPage)),
       onpointerdown: (ev) => skinSideDrag(skinPage, ev),

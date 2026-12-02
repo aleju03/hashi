@@ -13,8 +13,8 @@ const MAX_IMAGES: usize = 1500;
 const THUMB: u32 = 96;
 
 // elements of the menus and other modes, which nothing in a [Mania] block points at
-const NOT_MANIA: [&str; 26] = [
-    "menu-", "ranking-", "score-", "selection-", "pause-", "cursor", "mode-", "button-", "play-", "scorebar-", "mania-hit", "inputoverlay-",
+const NOT_MANIA: [&str; 25] = [
+    "menu-", "ranking-", "score-", "selection-", "pause-", "cursor", "mode-", "button-", "play-", "scorebar-", "inputoverlay-",
     "spinner-", "slider", "approachcircle", "hitcircle", "followpoint", "reversearrow", "fruit-", "taiko-", "default-", "section-", "arrow-",
     "particle", "multi-", "comboburst",
 ];
@@ -133,6 +133,8 @@ fn used_as(skin: &Skin) -> HashMap<String, Vec<&'static str>> {
                     "T" => "tail",
                     _ => continue,
                 }
+            } else if key.starts_with("Hit") && key[3..].bytes().all(|b| b.is_ascii_alphanumeric()) {
+                "judgement"
             } else if let Some(rest) = key.strip_prefix("KeyImage") {
                 match rest.trim_start_matches(|c: char| c.is_ascii_digit()) {
                     "" => "key",
@@ -172,6 +174,9 @@ fn roles(name: &str, w: u32, h: u32, used: &HashMap<String, Vec<&'static str>>) 
     }
     if let Some(rest) = file.strip_prefix("mania-key") {
         return vec![if rest.ends_with('d') { "keyDown" } else { "key" }];
+    }
+    if file.starts_with("mania-hit") {
+        return vec!["judgement"];
     }
     if file.starts_with("mania-") || file.starts_with("lighting") {
         return vec![];
@@ -213,6 +218,9 @@ fn words(name: &str) -> Vec<String> {
 
 fn role_by_words(words: &[String]) -> Option<&'static str> {
     let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    if has(&["judgement", "judgements", "judgment", "judgments", "marvelous", "perfect", "great", "miss", "flawless"]) {
+        return Some("judgement");
+    }
     let noted = has(&["note", "notes", "n"]);
     if has(&["key", "keys", "receptor", "receptors"]) && !noted {
         return Some(if has(&["d", "down", "pressed", "press", "hit", "on"]) { "keyDown" } else { "key" });
