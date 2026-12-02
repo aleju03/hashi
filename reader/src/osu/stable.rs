@@ -157,6 +157,32 @@ pub fn mods_mask_from_raw(container_high: u32, container_low: u32, _score_proces
     container_high ^ container_low
 }
 
+// Between screens the score can be read off something else for a tick, and two pointers XORed give
+// a mask no mania play has: mods mania doesn't have, two that can't go together, NC without DT, PF
+// without SD, more than one key count
+pub fn mania_mods_possible(mask: u32) -> bool {
+    const NF: u32 = 1;
+    const EZ: u32 = 1 << 1;
+    const HR: u32 = 1 << 4;
+    const SD: u32 = 1 << 5;
+    const DT: u32 = 1 << 6;
+    const HT: u32 = 1 << 8;
+    const NC: u32 = 1 << 9;
+    const PF: u32 = 1 << 14;
+    // TD, RX, SO, AP, TP and the bit past MR
+    const NOT_MANIA: u32 = 1 << 2 | 1 << 7 | 1 << 12 | 1 << 13 | 1 << 23 | 1 << 31;
+    // 4K to 8K, 9K, 1K to 3K
+    const KEYS: u32 = 0b11111 << 15 | 1 << 24 | 0b111 << 26;
+    let both = |a: u32, b: u32| mask & a != 0 && mask & b != 0;
+    mask & NOT_MANIA == 0
+        && !both(DT, HT)
+        && !both(HR, EZ)
+        && !both(NF, SD | PF)
+        && (mask & NC == 0 || mask & DT != 0)
+        && (mask & PF == 0 || mask & SD != 0)
+        && (mask & KEYS).count_ones() <= 1
+}
+
 /// 候选槽 → 6 键（纯函数；`candidates` 短于映射所需下标时返回 `None`）。
 pub fn hits_from_candidates(candidates: &[u16]) -> Option<Hits> {
     let longest = HITS_SLOT_MAPPING
@@ -705,7 +731,7 @@ mod win_io {
                 out.probe.mods_xor_low = low;
                 let processor = processor.unwrap_or(0);
                 out.probe.score_processor = processor;
-                out.play_mods_mask = Some(mods_mask_from_raw(high, low, processor));
+                out.play_mods_mask = Some(mods_mask_from_raw(high, low, processor)).filter(|m| mania_mods_possible(*m));
             }
         }
 
@@ -1073,7 +1099,7 @@ mod win_io {
             if let (Some(high), Some(low)) = (high, low) {
                 out.probe.mods_xor_high = high;
                 out.probe.mods_xor_low = low;
-                out.result_mods_mask = Some(mods_mask_from_raw(high, low, 0));
+                out.result_mods_mask = Some(mods_mask_from_raw(high, low, 0)).filter(|m| mania_mods_possible(*m));
             }
         }
 
@@ -1284,5 +1310,22 @@ mod name_tests {
         assert!(other("someone", &["me@example.com", "Aleju03"]));
         assert!(!other("\u{1}\u{fffd}x", &["Aleju03"]));
         assert!(!other("someone", &[]));
+    }
+}
+
+#[cfg(test)]
+mod mods_tests {
+    use super::mania_mods_possible;
+
+    #[test]
+    fn garbage_masks_between_screens() {
+        // from a report: every one of these was a NoMod play
+        for mask in [0x776C, 0x3008, 0x0E9C, 0x0E04, 0x1268, 0x0158] {
+            assert!(!mania_mods_possible(mask), "{mask:#x}");
+        }
+        // NM, HD, DT, NC, HT, SD, PF, EZ NF, 7K, MR, FI, Auto, Cinema, ScoreV2 with DT
+        for mask in [0, 8, 64, 576, 256, 32, 16416, 3, 1 << 18, 1 << 30, 1 << 20, 2048, 2048 | 1 << 22, 1 << 29 | 64] {
+            assert!(mania_mods_possible(mask), "{mask:#x}");
+        }
     }
 }
