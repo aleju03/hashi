@@ -418,6 +418,8 @@ pub struct InGameRead {
     pub hits_candidates_complete: bool,
     pub retries: Option<i32>,
     pub plays: Option<i32>,
+    // the mode being played, 3 for mania, a convert's too
+    pub mode: Option<i32>,
     pub probe: ChainProbe,
 }
 
@@ -618,6 +620,17 @@ mod win_io {
         win::read_i32(target, slot.wrapping_add(topo.retries_offset)).ok()
     }
 
+    // the mode stable is in, at the start of the same slot
+    pub fn read_mode_with_topo(target: &win::Target, base_addr: u32, topo: Option<&crate::osu::offsets::StableTopology>) -> Option<i32> {
+        let default_topo = crate::osu::offsets::StableTopology::default();
+        let topo = topo.unwrap_or(&default_topo);
+        let slot = win::read_u32(target, base_addr.wrapping_sub(topo.info_from_base)).ok()?;
+        if slot == 0 {
+            return None;
+        }
+        win::read_i32(target, slot).ok().filter(|m| (0..=3).contains(m))
+    }
+
     /// `plays`（`[baseAddr-0x33] + 0xC`；间接层数同 `read_retries`）。
     pub fn read_plays(target: &win::Target, base_addr: u32) -> Option<i32> {
         read_plays_with_topo(target, base_addr, None)
@@ -696,6 +709,7 @@ mod win_io {
             ruleset: Some(ruleset),
             retries: read_retries_with_topo(target, base_addr, Some(topo)),
             plays: read_plays_with_topo(target, base_addr, Some(topo)),
+            mode: read_mode_with_topo(target, base_addr, Some(topo)),
             ..Default::default()
         };
         let Ok(gameplay) = win::read_u32(target, ruleset.wrapping_add(topo.gameplay_from_ruleset)) else {

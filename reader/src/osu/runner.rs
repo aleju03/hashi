@@ -1132,6 +1132,7 @@ pub fn read_frame(
                     snapshot.hits_candidates = in_game.hits_candidates.clone();
                     snapshot.hits_candidates_complete = in_game.hits_candidates_complete;
                     snapshot.retries = in_game.retries;
+                    snapshot.play_mode = in_game.mode;
                     // the play's own score names its player too: someone else's is spectating or
                     // their replay, the same check as the results below
                     if snapshot.is_play_state() {

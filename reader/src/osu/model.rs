@@ -314,6 +314,8 @@ pub struct Snapshot {
     pub retries: Option<i32>,
     /// `[[baseAddr-0x33]+0xC]`。
     pub plays: Option<i32>,
+    // stable's mode being played, from the start of that slot
+    pub play_mode: Option<i32>,
     /// `folders.game` = `dirname(osu!.exe)`（P1 实测 == tosu 的 `folders.game`）。
     pub game_folder: Option<String>,
     /// `files.background`（来自 `.osu` 的 `[Events]` 行；tosu 亦解析同一文件）。

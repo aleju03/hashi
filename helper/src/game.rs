@@ -25,7 +25,7 @@ pub(crate) struct Beatmap {
 #[derive(Clone)]
 pub(crate) struct LastPlay {
     client: String,
-    beatmap_mode: Value,
+    mode: Value,
     mods: Value,
     // "playing" or "watching_replay"
     whose: &'static str,
@@ -430,7 +430,8 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
             };
             let play = LastPlay {
                 client: client.into(),
-                beatmap_mode: g(bm, "mode"),
+                // stable says the mode being played, a convert's map says osu!
+                mode: raw.pointer("/play/mode").filter(|m| !m.is_null()).cloned().unwrap_or_else(|| g(bm, "mode")),
                 // a play's mods can't change. stable's last frames can read its score as it's
                 // taken down, so they're the first ones read; lazer's settings can come a moment later
                 mods: t
@@ -546,7 +547,7 @@ fn on_play_finished(b: &Arc<Bridge>, finish: PendingFinish, rs: Option<Value>) {
     let rs = rs.unwrap_or(json!({}));
     let g = |k: &str| rs.get(k).cloned().unwrap_or(Value::Null);
     // the .osr header decides for real before anything is sent
-    if !is_mania(&play.beatmap_mode) {
+    if !is_mania(&play.mode) {
         return log!("skip (not mania): {label}");
     }
     let mods = rs.get("mods").filter(|m| !m.is_null()).cloned().unwrap_or(play.mods.clone());
@@ -785,6 +786,18 @@ mod tests {
         let stable = |state, live| frame("stable", state, live);
         assert_eq!(captured(&[stable("matchSetup", 0.0), stable("play", 91_000.0), stable("rankingVs", 91_500.0)]), 1);
         assert_eq!(captured(&[stable("matchSetup", 0.0), stable("play", 91_000.0), stable("rankingTeam", 91_500.0)]), 1);
+    }
+
+    #[tokio::test]
+    async fn a_convert_counts_by_the_mode_played() {
+        let convert = |state, live, played: i64| {
+            let mut f = frame("stable", state, live);
+            f["beatmap"]["mode"] = json!({ "number": 0 });
+            f["play"]["mode"] = json!({ "number": played });
+            f
+        };
+        assert_eq!(captured(&[convert("matchSetup", 0.0, 3), convert("play", 91_000.0, 3), convert("rankingVs", 91_500.0, 3)]), 1);
+        assert_eq!(captured(&[convert("matchSetup", 0.0, 0), convert("play", 91_000.0, 0), convert("rankingVs", 91_500.0, 0)]), 0);
     }
 
     // tosu-torii says play on torii's results screen, with the song back at the preview after it

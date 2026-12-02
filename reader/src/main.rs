@@ -105,6 +105,10 @@ fn frame(snapshot: &Snapshot, mut raw: Value) -> Value {
     if let Some(retries) = snapshot.retries.filter(|_| snapshot.state_name.as_deref() == Some("play")) {
         raw["play"]["retries"] = json!(retries);
     }
+    // a convert's file says osu!, what's played says mania
+    if let Some(mode) = snapshot.play_mode.filter(|_| snapshot.state_name.as_deref() == Some("play")) {
+        raw["play"]["mode"] = json!({ "number": mode });
+    }
     if let Some(menu) = snapshot.pause_menu {
         raw["game"]["pauseMenu"] = json!(menu);
     }
