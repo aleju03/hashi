@@ -8,7 +8,7 @@ mod linux;
 
 pub use layout::{Layout, BUILDS};
 #[cfg(target_os = "linux")]
-pub use linux::{attach, Process};
+pub use linux::{attach, AttachError, Process};
 
 use serde::Serialize;
 
@@ -128,6 +128,7 @@ pub struct Play {
     pub judgements: [i32; 6],
     pub holds_held: i32,
     pub holds_let_go: i32,
+    pub holds_missed: i32,
     pub combo: u32,
     pub max_combo: u32,
     pub health: u32,
@@ -287,6 +288,7 @@ impl<M: Memory> Reader<'_, M> {
             judgements: [tns(9)?, tns(8)?, tns(7)?, tns(6)?, tns(5)?, tns(4)?],
             holds_held: hns(2)?,
             holds_let_go: hns(1)?,
+            holds_missed: hns(3)?,
             combo: self.mem.u32(pss + l.pss_cur_combo)?,
             max_combo: self.mem.u32(pss + l.pss_max_combo)?,
             health: self.mem.u32(player_state + l.ps_health_state)?,
@@ -297,6 +299,60 @@ impl<M: Memory> Reader<'_, M> {
     }
 
     // the notes judged since the first `from`, in order; the four lists grow together
+    // the notes the player is playing, per track (row, TapNoteType, length in rows), once gameplay
+    // has loaded them with the modifiers applied
+    pub fn played_notes(&self) -> Option<Vec<Vec<(i32, u32, i32)>>> {
+        let l = self.layout;
+        let (begin, len) = self.mem.vec_span(self.base + l.screen_stack, l.loaded_screen_size)?;
+        let screen = self.mem.u64(begin + (len.checked_sub(1)?) * l.loaded_screen_size)?;
+        if !self.mem.string(screen + l.actor_name)?.contains("Gameplay") {
+            return None;
+        }
+        let (infos, n) = self.mem.vec_span(screen + l.sg_player_info, l.player_info_size)?;
+        let player = self.mem.u64(infos + l.pi_player).filter(|&p| n > 0 && p != 0)?;
+        if !self.mem.bool(player + l.player_loaded)? {
+            return None;
+        }
+        let notes = self.mem.u64(player + l.player_note_data).filter(|&p| p != 0)?;
+        // libstdc++'s std::map is 48 bytes: the root at 16, the count at 40. A node is
+        // { colour, parent, left, right } then the int key and the TapNote at 36
+        let (tracks, count) = self.mem.vec_span(notes, 48)?;
+        if count == 0 || count > 32 {
+            return None;
+        }
+        let mut out = vec![];
+        for t in 0..count {
+            let map = tracks + t * 48;
+            let size = self.mem.u64(map + 40)?;
+            if size > 1 << 20 {
+                return None;
+            }
+            let mut track = Vec::with_capacity(size as usize);
+            let mut stack = vec![self.mem.u64(map + 16)?];
+            while let Some(node) = stack.pop() {
+                if node == 0 {
+                    continue;
+                }
+                if track.len() as u64 >= size {
+                    return None;
+                }
+                let mut b = [0u8; 72];
+                self.mem.read(node, &mut b)?;
+                let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default());
+                let int = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default());
+                stack.push(word(16));
+                stack.push(word(24));
+                track.push((int(32), int(36) as u32, int(36 + l.tap_note_duration as usize)));
+            }
+            if track.len() as u64 != size {
+                return None;
+            }
+            track.sort_unstable();
+            out.push(track);
+        }
+        Some(out)
+    }
+
     pub fn judged_since(&self, from: u64) -> Option<(u64, Vec<Judged>)> {
         let l = self.layout;
         let pss = self.global(l.statsman)? + l.stats_cur_stage + l.stage_player;

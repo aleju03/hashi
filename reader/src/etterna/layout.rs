@@ -58,6 +58,16 @@ pub struct Layout {
     pub po_max_scroll_bpm: u64,
     pub po_scroll_speed: u64,
     pub po_scroll_bpm: u64,
+
+    // the chart as played, modifiers applied: ScreenGameplay::m_vPlayerInfo, PlayerInfo::m_pPlayer,
+    // Player::m_bLoaded and its NoteData& (a pointer), whose m_TapNotes is a std::map<int, TapNote>
+    // per track
+    pub sg_player_info: u64,
+    pub player_info_size: u64,
+    pub pi_player: u64,
+    pub player_loaded: u64,
+    pub player_note_data: u64,
+    pub tap_note_duration: u64,
 }
 
 pub static BUILDS: &[Layout] = &[Layout {
@@ -116,4 +126,11 @@ pub static BUILDS: &[Layout] = &[Layout {
     po_max_scroll_bpm: 28,
     po_scroll_speed: 36,
     po_scroll_bpm: 44,
+
+    sg_player_info: 18768,
+    player_info_size: 824,
+    pi_player: 808,
+    player_loaded: 1048,
+    player_note_data: 1144,
+    tap_note_duration: 28,
 }];

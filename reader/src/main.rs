@@ -5,7 +5,7 @@
 // cap_sys_ptrace, not the app with its webview
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use osu_reader::osu::lazer::score::{HitEventLog, ReplayFrameLog};
@@ -25,6 +25,9 @@ fn main() {
     let hits = Arc::new(HitEventLog::new());
     let presses = Arc::new(ReplayFrameLog::new());
     let reader = osu_reader::spawn_osu_reader(hits.clone(), presses.clone());
+    let etterna = Arc::new(Mutex::new(None));
+    let ett_events = Arc::new(Mutex::new(EttEvents::default()));
+    watch_etterna(etterna.clone(), ett_events.clone());
     let mut last = String::new();
     let mut said = Instant::now() - HEARTBEAT;
     let mut config = Config::default();
@@ -52,12 +55,18 @@ fn main() {
             }
             _ => None,
         };
-        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "frame": frame }).to_string();
+        let ett = etterna.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "frame": frame, "etterna": ett }).to_string();
         let keys = presses.drain();
         let keys = (keys.reset || !keys.frames.is_empty()).then(|| {
             let frames: Vec<_> = keys.frames.iter().map(|f| json!([f.time, f.keys])).collect();
             json!({ "keys": { "reset": keys.reset, "frames": frames } }).to_string()
         });
+        let ett_events = std::mem::take(&mut *ett_events.lock().unwrap_or_else(|e| e.into_inner()));
+        let keys = match (keys, ett_events.line()) {
+            (Some(k), Some(e)) => Some(format!("{k}\n{e}")),
+            (k, e) => k.or(e),
+        };
         let changed = line != last || said.elapsed() >= HEARTBEAT;
         if changed || keys.is_some() {
             let mut out = std::io::stdout().lock();
@@ -74,6 +83,104 @@ fn main() {
         std::thread::sleep(TICK);
     }
 }
+
+// an Etterna play's notes judged and keys pressed since the last line, on a line of their own:
+// { etterna_events: { reset, judged: [[row, column, offset ms or null]], inputs: [[column, press, seconds]] } },
+// reset when a play starts over
+#[derive(Default)]
+struct EttEvents {
+    reset: bool,
+    judged: Vec<Value>,
+    inputs: Vec<Value>,
+    // the chart as played, once a play: per track [row, TapNoteType, length in rows]
+    notes: Option<Value>,
+}
+
+impl EttEvents {
+    fn line(&self) -> Option<String> {
+        (self.reset || !self.judged.is_empty() || !self.inputs.is_empty() || self.notes.is_some()).then(|| {
+            let mut v = json!({ "reset": self.reset, "judged": self.judged, "inputs": self.inputs });
+            if let Some(n) = &self.notes {
+                v["notes"] = n.clone();
+            }
+            json!({ "etterna_events": v }).to_string()
+        })
+    }
+}
+
+// Etterna beside osu!: what it shows, or { unread } when it's open but can't be read, "access" or a
+// "version" with no layout here
+#[cfg(target_os = "linux")]
+fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) {
+    use osu_reader::etterna::{attach, AttachError, Reader};
+    let set = move |v: Option<Value>| *out.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    let tried = |e: AttachError| match e {
+        AttachError::NotRunning => None,
+        AttachError::NoAccess => Some(json!({ "unread": "access" })),
+        AttachError::UnknownBuild(_) => Some(json!({ "unread": "version" })),
+    };
+    // the first line already says whether it's there
+    let mut first = Some(attach());
+    if let Some(Err(e)) = first.take_if(|a| a.is_err()) {
+        set(tried(e));
+        first = None;
+    }
+    std::thread::spawn(move || loop {
+        let process = match first.take().unwrap_or_else(attach) {
+            Ok(p) => p,
+            Err(e) => {
+                set(tried(e));
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        let reader = Reader { mem: &process, base: process.base, layout: process.layout };
+        let (mut playing, mut judged, mut inputs, mut notes_read) = (false, 0u64, 0u64, false);
+        while Path::new(&format!("/proc/{}", process.pid)).exists() {
+            if let Some(mut s) = reader.snapshot() {
+                let now_playing = s.screen.contains("Gameplay");
+                // the song select's preview would make every line a new one
+                if !now_playing {
+                    s.music_seconds = 0.0;
+                }
+                if now_playing {
+                    let mut e = events.lock().unwrap_or_else(|e| e.into_inner());
+                    // a new play, or the same one restarted: its lists start over
+                    let shorter = reader.judged_since(u64::MAX).is_some_and(|(n, _)| n < judged) || reader.inputs_since(u64::MAX).is_some_and(|(n, _)| n < inputs);
+                    if !playing || shorter {
+                        (judged, inputs, notes_read) = (0, 0, false);
+                        *e = EttEvents { reset: true, ..Default::default() };
+                    }
+                    if !notes_read {
+                        if let Some(tracks) = reader.played_notes().filter(|t| t.iter().any(|t| !t.is_empty())) {
+                            notes_read = true;
+                            e.notes = Some(json!(tracks));
+                        }
+                    }
+                    if let Some((n, list)) = reader.judged_since(judged) {
+                        judged = n;
+                        e.judged.extend(list.iter().map(|j| json!([j.row, j.column, j.offset_ms])));
+                    }
+                    if let Some((n, list)) = reader.inputs_since(inputs) {
+                        inputs = n;
+                        e.inputs.extend(list.iter().map(|i| json!([i.column, i.press, i.song_seconds])));
+                    }
+                }
+                playing = now_playing;
+                let mut v = serde_json::to_value(&s).ok();
+                if let Some(v) = v.as_mut() {
+                    v["version"] = json!(process.layout.version);
+                }
+                set(v);
+            }
+            std::thread::sleep(TICK);
+        }
+        set(None);
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn watch_etterna(_: Arc<Mutex<Option<Value>>>, _: Arc<Mutex<EttEvents>>) {}
 
 // what the reader leaves out that Hashi reads: the map's mode and key count, accuracy, whether the
 // results are a replay's, and file paths with this system's separator
