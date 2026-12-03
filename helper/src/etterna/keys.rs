@@ -224,6 +224,7 @@ impl Names for X11 {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl X11 {
     fn sym(&self, key: Key) -> Option<u32> {
         // X's key codes are Linux's plus 8
