@@ -81,18 +81,54 @@ pub(crate) async fn etterna(b: &Arc<Bridge>, chart: &str) -> (u16, Value) {
     let Ok(bytes) = crate::read_capped(&path, crate::MAX_CHART_BYTES).await else { return (404, json!({ "error": "Couldn't read this chart." })) };
     let text = String::from_utf8_lossy(&bytes);
     let extension = path.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-    let osu = if extension.eq_ignore_ascii_case("osu") {
-        Some(text.into_owned())
+    let (osu, exact) = if extension.eq_ignore_ascii_case("osu") {
+        (Some(text.into_owned()), None)
     } else {
         let want = crate::etterna::chart::Wanted {
             keys: e.pointer("/chart/keys").and_then(Value::as_u64).unwrap_or(0) as usize,
             difficulty: crate::game::etterna_difficulty(&e).unwrap_or("Edit"),
             meter: e.pointer("/chart/meter").and_then(Value::as_i64).unwrap_or(0),
         };
-        crate::etterna::chart::to_osu(&text, &extension, &want)
+        let exact = crate::etterna::chart::calc_rows(&text, &extension, &want).map(|(masks, times)| Exact { masks, times, keys: want.keys });
+        (crate::etterna::chart::to_osu(&text, &extension, &want), exact)
     };
     let Some(osu) = osu else { return (422, json!({ "error": "Couldn't read this chart." })) };
-    rate_text(b, key, head, osu, rate, None).await
+    rate_text(b, key, head, osu, rate, None, exact).await
+}
+
+// an Etterna chart's rows as its calc is given them, for the MSD from them rather than the .osu
+struct Exact {
+    masks: Vec<u32>,
+    times: Vec<f32>,
+    keys: usize,
+}
+
+// Etterna's MSD at a rate, as Steps::GetMSD reads it: MinaCalc's at each tenth from 0.7x to 2x,
+// a line between the two tenths around it, and the rates outside scaled from the end nearest
+pub(crate) fn etterna_msd(masks: &[u32], times: &[f32], keys: usize, rate: f64) -> Option<f64> {
+    let at = |tenths: i32| {
+        let v = leoblack_ett::native::run(leoblack_ett::EttVersion::V0750, keys as i32, tenths as f64 / 10.0, 0.93, masks, times).ok()?[0];
+        v.is_finite().then_some(v)
+    };
+    // in f32, as Etterna works it out
+    let rate = rate as f32;
+    let msd = if rate > 2.0 {
+        let d = at(20)?;
+        d + d * ((rate - 2.0) * 0.5)
+    } else if rate < 0.7 {
+        let d = at(7)?;
+        (d - d * (0.7 - rate)).max(0.0)
+    } else {
+        let tenths = rate * 10.0;
+        let (low, part) = (tenths as i32, tenths % 1.0);
+        if part == 0.0 {
+            at(low)?
+        } else {
+            let (l, h) = (at(low)?, at(low + 1)?);
+            l + (h - l) * part
+        }
+    };
+    Some(msd as f64)
 }
 
 fn kept(b: &Bridge, key: &str) -> Option<Value> {
@@ -112,17 +148,17 @@ async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<
         return (409, json!({ "error": "The map changed." }));
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    rate_text(b, key, head, text, rate, od).await
+    rate_text(b, key, head, text, rate, od, None).await
 }
 
-async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate: f64, od: Option<&str>) -> (u16, Value) {
+async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate: f64, od: Option<&str>, exact: Option<Exact>) -> (u16, Value) {
     let od = match od {
         Some("HR") => Some(dan_calc::PlayedOd::Hr),
         Some("EZ") => Some(dan_calc::PlayedOd::Ez),
         _ => None,
     };
     let options = dan_calc::Options { rate, od, ..Default::default() };
-    let Some(Ok(e)) = estimate(text, options).await else { return (422, json!({ "error": "Couldn't rate this map." })) };
+    let Some((Ok(e), etterna)) = estimate(text, options, exact).await else { return (422, json!({ "error": "Couldn't rate this map." })) };
 
     let dan = |d: &dan_calc::Dan| json!({ "label": d.display_name, "ln": d.family == dan_calc::Family::Ln });
     // as the site: the other family's dan only on a hybrid
@@ -134,7 +170,7 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
     let value = |name: &str| e.msd.as_ref().and_then(|m| m.iter().find(|(k, _)| k == name)).map(|(_, v)| *v).filter(|v| v.is_finite() && *v > 0.0);
     // as the site: an LN chart's headline is the higher of Overall and LN, since Overall never sees a tail
     let ln = value("LN").filter(|_| e.primary.as_ref().is_some_and(|d| d.family == dan_calc::Family::Ln));
-    let (msd, msd_ln) = match (value("Overall"), ln) {
+    let (msd, msd_ln) = match (etterna.or(value("Overall")), ln) {
         (overall, Some(ln)) if overall.is_none_or(|o| ln > o) => (Some(ln), true),
         (overall, _) => (overall, false),
     };
@@ -149,11 +185,12 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
     (200, v)
 }
 
-type Job = (String, dan_calc::Options, tokio::sync::oneshot::Sender<Result<dan_calc::Estimate, dan_calc::Error>>);
+type Rated = (Result<dan_calc::Estimate, dan_calc::Error>, Option<f64>);
+type Job = (String, dan_calc::Options, Option<Exact>, tokio::sync::oneshot::Sender<Rated>);
 
 // always on the same thread: glibc gives each thread its own arena and keeps what a big chart
 // freed in it, so a new blocking thread each time would hold on to tens of MB
-async fn estimate(text: String, options: dan_calc::Options) -> Option<Result<dan_calc::Estimate, dan_calc::Error>> {
+async fn estimate(text: String, options: dan_calc::Options, exact: Option<Exact>) -> Option<Rated> {
     static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
     let worker = WORKER.get_or_init(|| {
         keep_big_blocks_apart();
@@ -161,18 +198,19 @@ async fn estimate(text: String, options: dan_calc::Options) -> Option<Result<dan
         std::thread::Builder::new()
             .name("dan".into())
             .spawn(move || {
-                for (text, options, done) in jobs {
+                for (text, options, exact, done) in jobs {
                     let e = dan_calc::estimate(&text, &options);
                     drop(text);
+                    let msd = exact.and_then(|x| etterna_msd(&x.masks, &x.times, x.keys, options.rate));
                     give_back();
-                    let _ = done.send(e);
+                    let _ = done.send((e, msd));
                 }
             })
             .expect("dan thread");
         send
     });
     let (done, result) = tokio::sync::oneshot::channel();
-    worker.send((text, options, done)).ok()?;
+    worker.send((text, options, exact, done)).ok()?;
     result.await.ok()
 }
 

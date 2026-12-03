@@ -670,6 +670,50 @@ fn dwi_notes(steps: [&str; 2], keys: usize) -> Vec<Note> {
     out
 }
 
+// the chart as Etterna hands it to MinaCalc (NoteData::SerializeNoteData2): a row for each beat
+// with a tap or hold head, as the columns on it and its time in seconds, counted from the first
+// row with anything on it, mines and lifts too. Exact times, as rounding them to the whole ms of a
+// .osu moves the MSD by tenths
+pub(crate) fn calc_rows(text: &str, extension: &str, want: &Wanted) -> Option<(Vec<u32>, Vec<f32>)> {
+    let (_, chart) = picked(text, extension, want)?;
+    let t = &chart.timing;
+    // row -> columns tapped on it
+    let mut found = std::collections::BTreeMap::<i64, u32>::new();
+    let at = |beat: f64| (beat * 48.0).round() as i64;
+    match &chart.body {
+        Body::Rows(text) => {
+            for (m, measure) in text.split(',').enumerate() {
+                let lines: Vec<&str> = rows(measure).collect();
+                let n = lines.len().max(1) as f64;
+                for (i, line) in lines.iter().enumerate() {
+                    let beat = row(4.0 * m as f64 + 4.0 * i as f64 / n);
+                    if !t.judged(beat) {
+                        continue;
+                    }
+                    for (col, c) in line.chars().take(chart.keys).enumerate() {
+                        match c {
+                            '1' | '2' | '4' => *found.entry(at(beat)).or_default() |= 1 << col,
+                            'M' | 'L' | 'F' | 'K' => _ = found.entry(at(beat)).or_default(),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        Body::Dwi(a, b) => {
+            for (col, beat, _) in dwi_notes([a, b], chart.keys) {
+                if t.judged(beat) {
+                    *found.entry(at(beat)).or_default() |= 1 << col;
+                }
+            }
+        }
+    }
+    let clock = t.clock();
+    let first = clock.time(*found.keys().next()? as f64 / 48.0);
+    let (masks, times) = found.into_iter().filter(|r| r.1 != 0).map(|(r, mask)| (mask, (clock.time(r as f64 / 48.0) - first) as f32)).unzip();
+    Some((masks, times))
+}
+
 // (column, start ms, end ms for a hold), without the notes Etterna doesn't judge
 fn timed(chart: &Chart) -> Vec<(usize, i64, Option<i64>)> {
     let notes = match &chart.body {
@@ -1020,6 +1064,17 @@ mod tests {
     }
 
     #[test]
+    fn calc_rows_are_taps_on_exact_times() {
+        // 180 bpm: a mine first, which times start from, a jump, a lift and a hold, a sixth of a
+        // beat apart
+        let text = "#OFFSET:0.1;\n#BPMS:0=180;\n#NOTES:dance-single::Hard:9::\n0M00\n1100\n0L00\n2000\n0000\n3000\n;\n";
+        let (masks, times) = calc_rows(text, "sm", &Wanted { keys: 4, difficulty: "Hard", meter: 9 }).unwrap();
+        assert_eq!(masks, [0b11, 0b1]);
+        let beat = 60.0 / 180.0 * 4.0 / 6.0;
+        assert_eq!(times, [beat as f32, (3.0 * beat) as f32]);
+    }
+
+    #[test]
     fn ssc_charts_keep_their_own_timing() {
         let ssc = "#OFFSET:0;\n#BPMS:0=60;\n#NOTEDATA:;\n#STEPSTYPE:dance-single;\n#DIFFICULTY:Hard;\n#METER:10;\n#BPMS:0=120;\n#WARPS:1=1;\n#NOTES:\n1000\n1000\n1000\n1000\n;\n#NOTEDATA:;\n#DIFFICULTY:Easy;\n#METER:3;\n#NOTES:\n0100\n;\n";
         // the note in the warp is gone, and the warp takes no time
@@ -1058,9 +1113,9 @@ mod tests {
         assert_eq!(to_osu(SM, "sm", &want), to_osu(&SM.replace('\n', "\r\n"), "sm", &want));
     }
 
-    // Etterna's own MSD for charts against what its MinaCalc makes of them converted, from a list
-    // made out of Etterna's cache: file, keys, difficulty, meter, overall MSD at 1x, title. Charts
-    // under about two minutes differ anyway: rated as a score, as here, short ones are scaled down
+    // Etterna's own MSD for charts against Hashi's, from a list made out of Etterna's cache: file,
+    // keys, difficulty, meter, overall MSD at 1x, title. Charts with under about a minute of notes
+    // still differ: MinaCalc is run as for a score, as here, short ones are scaled down
     #[test]
     #[ignore]
     fn msd_matches_etterna() {
@@ -1075,9 +1130,8 @@ mod tests {
             let want = Wanted { keys: f[1].parse().unwrap(), difficulty: f[2], meter: f[3].parse().unwrap() };
             let theirs: f64 = f[4].parse().unwrap();
             let ext = f[0].rsplit('.').next().unwrap();
-            let Some(osu) = to_osu(&text, ext, &want) else { failed += 1; println!("no chart: {}", f[0]); continue };
-            let options = leoblack_ett::EttOptions { etterna_version: Some("0.75.0".into()), ..Default::default() };
-            let ours = leoblack_ett::analyze_etterna_from_text(&osu, &options).map(|r| r.value("Overall").unwrap_or(0.0)).unwrap_or(0.0);
+            let Some((masks, times)) = calc_rows(&text, ext, &want) else { failed += 1; println!("no chart: {}", f[0]); continue };
+            let ours = crate::dan::etterna_msd(&masks, &times, want.keys, 1.0).unwrap_or(0.0);
             diffs.push((ours - theirs, theirs, ours, f[5].to_string(), f[1].to_string(), f[2].to_string()));
         }
         diffs.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
