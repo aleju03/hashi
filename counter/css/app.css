@@ -158,6 +158,35 @@
   bottom: -5px;
 }
 
+/* Etterna mode's doodle, standing on the header's line just before its buttons, past .me's padding */
+.step-arrow {
+  position: relative;
+  align-self: flex-end;
+  margin-bottom: -17px;
+  /* over the line, which is drawn after it */
+  z-index: 1;
+  pointer-events: none;
+}
+
+.step-arrow svg {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.step-arrow .arrow {
+  fill: var(--accent);
+}
+
+.step-arrow .mark {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
 /* below this the window's own buttons would sit on the header's right end, so it starts under them */
 @media (max-width: 700px) {
   :root:not(.framed) .home {

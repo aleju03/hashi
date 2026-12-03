@@ -30,10 +30,19 @@ const RAINBOW = "linear-gradient(to right, hsl(0,95%,55%), hsl(30,95%,55%), hsl(
 let themeDraft = null;
 let renderWaiting = false;
 
-function applyTheme({ hue, sat }) {
-  document.documentElement.style.setProperty("--hue", hue);
+// keep: remembered for the next start, which a game's own colors aren't
+function applyTheme({ hue, sat }, keep = true) {
+  // the way round the color wheel that's shorter from where it is, so a fade doesn't pass through
+  // every color between. hsl() takes any hue
+  const now = parseFloat(document.documentElement.style.getPropertyValue("--hue"));
+  const shown = Number.isFinite(now) ? now + ((((hue - now) % 360) + 540) % 360) - 180 : hue;
+  document.documentElement.style.setProperty("--hue", shown);
   document.documentElement.style.setProperty("--sat", sat / 100);
-  try { localStorage.setItem(THEME_KEY, JSON.stringify({ hue, sat })); } catch {}
+  if (keep) try { localStorage.setItem(THEME_KEY, JSON.stringify({ hue, sat })); } catch {}
+}
+
+function keptTheme() {
+  try { return JSON.parse(localStorage.getItem(THEME_KEY)) ?? DEFAULT_THEME; } catch { return DEFAULT_THEME; }
 }
 
 function isDefaultTheme({ hue, sat }) {
@@ -83,6 +92,7 @@ function themeSetting() {
   return el("div", { class: "setting theme" },
     el("div", { class: "text" },
       el("span", { class: "title" }, "Theme color"),
+      etternaShown(snapshot.reader) && el("span", { class: "line" }, "Etterna purple while Etterna is open."),
       el("div", { class: "swatches" }, PRESET_HUES.map(([hue, name]) => el("button", {
         class: `swatch${hue === theme.hue ? " on" : ""}`, title: name, "aria-label": name,
         "aria-pressed": String(hue === theme.hue), disabled: slow,
@@ -293,6 +303,7 @@ function settings(c, host, reconnect) {
     el("p", { class: "about" }, `Hashi ${snapshot.version}`,
       shownNotes().length > 0 && [" · ", el("button", { class: "link", onclick: openNotes }, "What's new")],
       snapshot.reports !== false && [" · ", el("button", { class: "link", onclick: openReport }, "Report a problem")],
+      " · ", el("a", { class: "link", href: "https://github.com/aleju03/hashi", target: "_blank", rel: "noreferrer" }, "GitHub"),
       snapshot.update && !snapshot.update.step
         && [" · ", el("button", { class: "link", disabled: slow, onclick: getUpdate }, `${snapshot.update.install ? "Update to" : "Get"} ${snapshot.update.version}`)],
 ));

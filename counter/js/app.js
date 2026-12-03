@@ -12,6 +12,8 @@ const OSU_STATES = {
   onlineSelection: "osu!direct",
 };
 
+const ETTERNA_SCREENS = { select: "Song select", loading: "Playing", play: "Playing", results: "Results", menu: "Main menu" };
+
 function gameName(reader) {
   return reader.client === "lazer" ? "osu!lazer" : "osu!";
 }
@@ -23,7 +25,7 @@ function osuLabel(reader) {
 function blockedHint() {
   const { blocked } = snapshot.reader;
   return blocked && el("div", { class: "blocked" },
-    el("p", {}, "osu! can't be read until you run this once:"),
+    el("p", {}, `${snapshot.reader.osu || snapshot.reader.etterna?.unread !== "access" ? "osu!" : "Etterna"} can't be read until you run this once:`),
     el("code", { title: "Click to copy", onclick: (e) => {
       navigator.clipboard?.writeText(blocked.fix);
       e.currentTarget.classList.add("copied");
@@ -48,6 +50,11 @@ function statusLine(c) {
 function now() {
   const { reader } = snapshot;
   const line = (state, name, ...rest) => el("div", { class: `now ${state}` }, el("i"), el("b", {}, name), rest);
+  const ett = reader.etterna;
+  if (etternaShown(reader)) {
+    if (ett.unread) return line("missing", "Etterna", ett.unread === "version" ? "This version can't be read" : "Can't be read");
+    return line("on", "Etterna", el("span", {}, ETTERNA_SCREENS[ett.screen]));
+  }
   if (!reader.connected || reader.blocked) return line("missing", "osu!", "Can't be read");
   if (!reader.osu) return line("off", "osu!", "Not open");
   return line("on", gameName(reader), el("span", {}, osuLabel(reader), reader.player && [" as ", el("b", {}, reader.player)]));
@@ -88,9 +95,10 @@ function home(c, host) {
             ? host && el("span", {}, host)
             : el("button", { class: "link", disabled: slow, onclick: () => action("connect") }, "Connect to Mania Tracker")),
         now()),
-      snapshot.reader.map && el("button", {
+      etternaShown(snapshot.reader) && stepArrow(),
+      (etternaShown(snapshot.reader) ? etternaMap() : snapshot.reader.map) && el("button", {
         class: `gear${cutter ? " on" : ""}`,
-        title: cutLazer() ? "Cut the selected map" : "Change the selected map",
+        title: etternaShown(snapshot.reader) ? "Change the selected chart" : cutLazer() ? "Cut the selected map" : "Change the selected map",
         "aria-pressed": String(!!cutter),
         onclick: () => (cutter ? closeCutter() : openCutter()),
       }, icon(cutLazer() ? SCISSORS : MAP_EDIT)),
@@ -147,7 +155,7 @@ function home(c, host) {
         : el("div", { class: "nothing" },
             el("p", { class: "say" }, snapshot.sendPlays ? "No plays yet." : "Sending plays is off."),
             el("p", { class: "lead" }, snapshot.sendPlays
-              ? "Finish a mania map and it shows up here."
+              ? "Finish a map and it shows up here."
               : snapshot.analysis
                 ? "The maps you finish stay off your profile, but still show up here with their analysis."
                 : "The maps you finish stay off your profile. Turn it back on in the settings."),
@@ -273,9 +281,23 @@ function draw() {
   if (snapshot.plays.length) app.append(playList(snapshot.plays));
 }
 
+let themeEtterna = null;
+let themeFadeTimer = 0;
+
 function paintTheme() {
-  if (snapshot.theme) applyTheme(snapshot.theme);
-  const own = snapshot.theme && !isDefaultTheme(snapshot.theme);
+  // Etterna's purple while it's the game, unless a color is being picked in the settings
+  const ett = etternaShown(snapshot.reader) && !themeDraft;
+  // the colors fade over as the game changes, not as the page first paints or a color is picked
+  if (themeEtterna !== null && ett !== themeEtterna && !themeDraft) {
+    document.documentElement.classList.add("theme-fade");
+    clearTimeout(themeFadeTimer);
+    themeFadeTimer = setTimeout(() => document.documentElement.classList.remove("theme-fade"), 700);
+  }
+  themeEtterna = ett;
+  document.documentElement.classList.toggle("etterna", ett);
+  if (ett) applyTheme(ETTERNA_THEME, false);
+  else applyTheme(snapshot.theme ?? keptTheme());
+  const own = ett || (snapshot.theme && !isDefaultTheme(snapshot.theme));
   document.documentElement.style.setProperty("--accent", (!own && snapshot.connection.accent) || "var(--osu-pink)");
 }
 

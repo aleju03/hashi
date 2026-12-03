@@ -22,16 +22,43 @@
   src: url("../fonts/TrackerRound-Bold.woff2") format("woff2");
 }
 
+/* registered so the palette can fade from one game's colors to the other's */
+@property --hue {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 333;
+}
+
+@property --sat {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+/* 1 while Etterna is the game: its near-black surfaces, a little purple */
+@property --ett {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ff66aa;
+}
+
 /* palette from mania tracker's styles.css */
 :root {
   --hue: 333;
   --sat: 1;
-  --osu-b5: hsl(var(--hue), calc(10% * var(--sat)), calc(15% - 8% * (1 - var(--sat))));
-  --osu-b4: hsl(var(--hue), calc(10% * var(--sat)), calc(20% - 8% * (1 - var(--sat))));
-  --osu-b3: hsl(var(--hue), calc(10% * var(--sat)), calc(25% - 8% * (1 - var(--sat))));
+  --ett: 0;
+  --osu-b5: hsl(var(--hue), calc(10% * var(--sat) * (1 - var(--ett)) + 9% * var(--ett)), calc((15% - 8% * (1 - var(--sat))) * (1 - var(--ett)) + 9% * var(--ett)));
+  --osu-b4: hsl(var(--hue), calc(10% * var(--sat) * (1 - var(--ett)) + 9% * var(--ett)), calc((20% - 8% * (1 - var(--sat))) * (1 - var(--ett)) + 13% * var(--ett)));
+  --osu-b3: hsl(var(--hue), calc(10% * var(--sat)), calc((25% - 8% * (1 - var(--sat))) * (1 - var(--ett)) + 18% * var(--ett)));
   --osu-f1: hsl(var(--hue), calc(10% * var(--sat)), 70%);
   --osu-pink: hsl(var(--hue), calc(100% * var(--sat)), 70%);
-  --osu-b1: hsl(var(--hue), calc(10% * var(--sat)), calc(40% - 8% * (1 - var(--sat))));
+  --osu-b1: hsl(var(--hue), calc(10% * var(--sat)), calc((40% - 8% * (1 - var(--sat))) * (1 - var(--ett)) + 32% * var(--ett)));
   --accent: var(--osu-pink);
   --good: #6ee7b7; /* emerald-300 */
   --warn: #fcd34d; /* amber-300 */
@@ -40,6 +67,15 @@
   --wobble: url(#ink1);
   --rule: linear-gradient(var(--osu-b3), var(--osu-b3)) center / 100% 2px no-repeat;
   color-scheme: dark;
+}
+
+html.etterna {
+  --ett: 1;
+}
+
+/* only as Etterna comes and goes: a color being picked follows the picker at once */
+html.theme-fade {
+  transition: --hue 0.6s ease, --sat 0.6s ease, --ett 0.6s ease, --accent 0.6s ease;
 }
 
 /* judgement colors, checked for colorblind separation on both the dark surface and the paper */

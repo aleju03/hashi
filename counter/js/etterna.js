@@ -1,6 +1,8 @@
 // Etterna set up from an osu! skin: its notes, the playfield where the skin has it, its judgements
 // and combo, osu!'s keys and scroll speed. Opened from the settings, and drawn in their place
 let ettInfo = null;
+// Etterna's purple, #9654fd
+const ETTERNA_THEME = { hue: 263, sat: 100 };
 let ettPage = null;
 
 async function loadEtterna() {
@@ -26,17 +28,24 @@ function openEtterna() {
 }
 
 function closeEtterna() {
+  const fromSkin = ettPage?.fromSkin;
   ettPage = null;
+  if (fromSkin) return openSkin(null, true);
   render();
 }
 
 const ettSkin = (id) => ettInfo?.skins.find((s) => s.id === id);
 
+// once Etterna is set up, what's picked here goes to it straight away; the first time takes the button
+const ettLive = () => !!ettInfo?.picked;
+
 function ettPick(p, s) {
+  if (p.skin === s.id) return;
   p.skin = s.id;
   // the speed of the osu! the skin is from, until one is chosen here
   if (!p.speedSet) p.speed = ettInfo.speeds[s.client] ?? p.speed ?? stored(SKIN_SPEED, 24);
   p.done = p.error = null;
+  if (ettLive()) ettSetUp();
   render();
 }
 
@@ -44,11 +53,19 @@ function ettSpeed(p, by) {
   p.speed = Math.max(SKIN_SPEED_MIN, Math.min(SKIN_SPEED_MAX, (p.speed ?? 24) + by));
   p.speedSet = true;
   p.done = null;
+  // a few clicks in a row go over as one
+  clearTimeout(p.speedTimer);
+  if (ettLive()) p.speedTimer = setTimeout(() => ettPage === p && ettSetUp(), 700);
   render();
 }
 
 async function ettSetUp() {
   const p = ettPage;
+  // a pick while one is going over goes after it
+  if (p.busy) {
+    p.again = true;
+    return;
+  }
   p.busy = true;
   p.done = p.error = null;
   render();
@@ -61,6 +78,10 @@ async function ettSetUp() {
     p.error = "Lost Hashi's helper.";
   }
   p.busy = false;
+  if (p.again && ettPage === p) {
+    p.again = false;
+    return ettSetUp();
+  }
   if (ettPage === p) loadEtterna();
 }
 
@@ -83,10 +104,16 @@ function ettDone(d) {
   const lines = [d.restart
     ? "Set up. Etterna shows it after a restart."
     : d.running ? "Set up. Etterna shows it from the next song." : "Set up for the next time Etterna starts."];
-  for (const k of d.keys ?? []) {
-    if (!k.kept.length) continue;
-    const cols = k.kept.length > 1 ? `columns ${k.kept.join(", ")} keep` : `column ${k.kept[0]} keeps`;
-    lines.push(`In ${k.keys}K, ${cols} Etterna's key: osu!'s doesn't work in Etterna.`);
+  const kept = (d.keys ?? []).filter((k) => k.kept.length);
+  if (kept.length) {
+    const parts = kept.map((k) => `${k.kept.join(", ")} in ${k.keys}K`);
+    const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
+    const many = kept.length > 1 || kept[0].kept.length > 1;
+    const typed = [...new Set(kept.map((k) => k.typed).filter(Boolean))];
+    const why = typed.length
+      ? `osu!'s types ${typed.join(" and ")} on this keyboard, and Etterna can't read ${typed.length > 1 ? "those" : "it"}.`
+      : "osu!'s doesn't work in Etterna.";
+    lines.push(`${many ? "Columns" : "Column"} ${list} ${many ? "keep" : "keeps"} Etterna's key: ${why}`);
   }
   return lines.map((l, i) => el("p", { class: `status${i ? " warn" : " good"}` }, l));
 }
@@ -96,7 +123,7 @@ function etternaView() {
   const info = ettInfo;
   const head = el("div", { class: "head" },
     el("p", { class: "say" }, "Etterna"),
-    el("button", { class: "link back", onclick: closeEtterna }, "Back to settings"));
+    el("button", { class: "link back", onclick: closeEtterna }, p.fromSkin ? "Back to the skin editor" : "Back to settings"));
   if (!info) return el("div", { class: "settings ett" }, head, el("p", { class: "caption" }, "Looking for Etterna…"));
   if (!info.found) return el("div", { class: "settings ett" }, head, el("p", { class: "status warn" }, "Etterna isn't installed here."));
   const picked = ettSkin(p.skin);
@@ -118,11 +145,13 @@ function etternaView() {
           el("button", { class: "seg", disabled: p.speed == null || p.speed <= SKIN_SPEED_MIN, "aria-label": "Slower", onclick: () => ettSpeed(p, -1) }, "−"),
           el("span", { class: "skin-scroll" }, p.speed == null ? "Speed" : `Speed ${p.speed}`),
           el("button", { class: "seg", disabled: p.speed == null || p.speed >= SKIN_SPEED_MAX, "aria-label": "Faster", onclick: () => ettSpeed(p, 1) }, "+")),
-        el("button", {
-          class: "key go ett-go",
-          disabled: !picked || p.speed == null || p.busy || !!info.why,
-          onclick: ettSetUp,
-        }, p.busy ? "Setting up…" : "Set up Etterna"),
+        ettLive()
+          ? p.busy && el("p", { class: "status" }, "Sending it to Etterna…")
+          : el("button", {
+            class: "key go ett-go",
+            disabled: !picked || p.speed == null || p.busy || !!info.why,
+            onclick: ettSetUp,
+          }, p.busy ? "Setting up…" : "Set up Etterna"),
         p.error && el("p", { class: "status bad" }, p.error),
         p.done && ettDone(p.done)),
       el("div", { class: "ett-skins" },
@@ -151,6 +180,35 @@ function etternaSetting() {
       el("div", { class: "text" },
         el("span", { class: "title" }, "Play with your osu! setup"),
         el("span", { class: "line" }, picked ? `${picked.name}, speed ${ettInfo.picked.speed}` : "Skin, keys and scroll speed.")),
+      picked && el("button", { class: "link", onclick: () => openSkin(null, true) }, "Edit the skin"),
       el("button", { class: "key go", onclick: openEtterna }, picked ? "Change" : "Set up")),
   ];
+}
+
+// Etterna when it's the game being played, or osu! isn't open
+function etternaShown(reader) {
+  const e = reader?.etterna;
+  return !!e && (!reader.osu || e.screen === "play" || e.screen === "loading");
+}
+
+// the chart selected in Etterna, as the card under the status line shows an osu! map
+function etternaMap() {
+  const e = snapshot.reader.etterna;
+  if (!e || e.unread || !e.title || !e.chart) return null;
+  return { ett: true, chart: e.chart, title: e.title, artist: e.artist, keys: e.keys, version: e.difficulty, rate: e.rate ?? 1 };
+}
+
+// Etterna mode's doodle: a step arrow with an E on it, on the header's line
+// the wobble drawn into the lines: a filter on it painted unevenly as the header redraws
+const STEP_ARROW = `<path class="arrow" d="M15 2.2Q21.6 8.3 28 15.2q1 2.4-1.6 2.4Q24 17.3 21.1 17.6Q20.8 22.8 21.1 28q-.1 2.1-2.1 2Q15 30.3 11 29.9q-2-.1-1.9-2.1Q9.3 22.7 8.9 17.5Q6 17.8 3.5 17.4Q.9 17.5 2.1 14.9Q8.4 8.5 15 2.2z"/>
+  <path class="mark" d="M18.2 11.2q-2.8-.3-5.6.1q-.2 5.4.1 10.9q2.8.3 5.8-.1M12.8 16.6q2-.2 4.3 0"/>`;
+
+let stepArrowNode;
+
+function stepArrow() {
+  if (!stepArrowNode) {
+    stepArrowNode = el("span", { class: "step-arrow" });
+    stepArrowNode.innerHTML = `<svg viewBox="0 0 30 32" width="34" height="36" aria-hidden="true">${STEP_ARROW}</svg>`;
+  }
+  return stepArrowNode;
 }
