@@ -61,9 +61,17 @@ fn running_exe() -> Option<PathBuf> {
     })
 }
 
+// elsewhere the reader says where the Etterna it reads runs from, kept after it closes so an install
+// in a folder of its own is still found
+static SEEN_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+pub(crate) fn seen_exe(exe: &str) {
+    *SEEN_EXE.lock().unwrap_or_else(|e| e.into_inner()) = Some(PathBuf::from(exe));
+}
+
 #[cfg(not(target_os = "linux"))]
 fn running_exe() -> Option<PathBuf> {
-    None
+    SEEN_EXE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 // a file as Etterna names it, "/Songs/…", where it is on disk. Etterna lays the folders in

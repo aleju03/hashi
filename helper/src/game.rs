@@ -413,6 +413,9 @@ pub(crate) fn binding(s: &crate::State) -> Option<Binding> {
 // the reader's Etterna part, on every line it sends
 pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
     let e = e.filter(|v| v.is_object()).cloned();
+    if let Some(exe) = e.as_ref().and_then(|e| e.get("exe")).and_then(Value::as_str) {
+        crate::etterna::seen_exe(exe);
+    }
     let screen = e.as_ref().and_then(|e| e.get("screen")).and_then(Value::as_str).unwrap_or("");
     let (changed, finished) = {
         let mut s = b.st();
