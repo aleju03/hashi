@@ -148,7 +148,7 @@ pub(crate) async fn load_capabilities(b: &Arc<Bridge>) -> Result<Value, Fail> {
     let url = format!("{}/api/integrations/companella/v1/capabilities", b.env.origin);
     let res = b.client().get(&url).timeout(Duration::from_secs(10)).send().await.map_err(|e| Fail::Other(net_message(&e)))?;
     if !res.status().is_success() {
-        return Err(Fail::Other(format!("capabilities answered {}", res.status().as_u16())));
+        return Err(Fail::Other(format!("Mania Tracker isn't answering right now ({}).", res.status().as_u16())));
     }
     let caps: Value = res.json().await.map_err(|e| Fail::Other(e.to_string()))?;
     b.st().caps = Some(caps.clone());
