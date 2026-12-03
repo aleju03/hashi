@@ -16,10 +16,20 @@ pub(crate) struct Choice {
     // "stable:<folder>" or "lazer:<id>"
     pub skin: String,
     pub speed: f64,
+    // the skin page's edits for Etterna only, by keymode: { "4": { edits: <the edits' json>, state: <the page's own> } }.
+    // the osu! skin itself is never changed
+    #[serde(default)]
+    pub edits: std::collections::BTreeMap<String, Value>,
 }
 
 fn choice_file(b: &Bridge) -> PathBuf {
     b.env.data_dir.join("etterna.json")
+}
+
+// the osu! keys last given to Etterna: keys aren't the skin's, so a new skin leaves them be, and any
+// changed in Etterna since stay changed until osu!'s change
+fn keys_file(b: &Bridge) -> PathBuf {
+    b.env.data_dir.join("etterna keys.txt")
 }
 
 fn saved(b: &Bridge) -> Option<Choice> {
@@ -88,8 +98,33 @@ pub(crate) fn set_up(b: &Bridge, choice: &Choice) -> Result<Value, String> {
     }
     let root = super::locate().ok_or("Etterna isn't installed here.")?;
     let at = super::find(&root)?;
+    let (dir, name, keys, _, up) = source(b, choice)?;
+    let running = super::running();
+    // a running Etterna only picks up a change through the noteskin's own code, so only when it's
+    // using that noteskin already, which it lists only if it was there as Etterna started
+    let restart = running && !(super::noteskin_dir(&root).join("NoteSkin.lua").is_file() && super::uses_noteskin(&at));
+    let edits = choice.edits.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.get("edits")?.as_str()?.to_string()))).collect();
+    let converted = crate::skin_render::to_etterna(&dir, &root, &name, &edits, up)?;
+    let given = format!("{keys:?}");
+    let keys = if std::fs::read_to_string(keys_file(b)).is_ok_and(|k| k == given) { Default::default() } else { keys };
+    let done = super::apply(&at, &converted, choice.speed, &keys, running)?;
+    if !keys.is_empty() {
+        let _ = std::fs::write(keys_file(b), &given);
+    }
+    std::fs::write(choice_file(b), serde_json::to_vec(choice).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if running {
+        WATCH.store(true, Ordering::Relaxed);
+    }
+    Ok(json!({ "running": running, "restart": restart, "keys": done }))
+}
+
+// the osu! skin a choice is made from: its folder, name, the game's mania keys, which game, and the
+// game's own scroll direction if it keeps one (lazer does; stable goes by the skin's UpsideDown)
+type Source = (PathBuf, String, std::collections::BTreeMap<usize, Vec<Option<keys::Key>>>, &'static str, Option<bool>);
+
+fn source(b: &Bridge, choice: &Choice) -> Result<Source, String> {
     let (client, id) = choice.skin.split_once(':').ok_or("Pick a skin first.")?;
-    let (dir, name, keys) = match client {
+    Ok(match client {
         "stable" => {
             let game = stable_game(b);
             let dir = game.join("Skins").join(id);
@@ -97,7 +132,7 @@ pub(crate) fn set_up(b: &Bridge, choice: &Choice) -> Result<Value, String> {
                 return Err("That skin isn't in osu!'s Skins folder anymore.".into());
             }
             let keys = crate::skin::cfg_text(&game).map(|t| keys::from_stable(&t)).unwrap_or_default();
-            (dir, id.to_string(), keys)
+            (dir, id.to_string(), keys, "stable", None)
         }
         "lazer" => {
             let id: uuid::Uuid = id.parse().map_err(|_| "Pick a skin first.")?;
@@ -105,21 +140,47 @@ pub(crate) fn set_up(b: &Bridge, choice: &Choice) -> Result<Value, String> {
             let r = realm(&files).ok_or("osu!lazer's skins couldn't be read.")?;
             let skin = crate::realm::lazer_skin(&r, id).filter(|s| !s.files.is_empty()).ok_or("That skin isn't in osu!lazer anymore.")?;
             let dir = crate::skin::mirror(&b.env.data_dir.join("etterna skin"), &files, id, &skin.files).ok_or("osu!lazer's skin files couldn't be read.")?;
-            (dir, skin.name, keys::from_lazer(&r))
+            let up = crate::realm::mania_setting(&r, "ScrollDirection").is_some_and(|v| v == "Up");
+            (dir, skin.name, keys::from_lazer(&r), "lazer", Some(up))
         }
         _ => return Err("Pick a skin first.".into()),
-    };
-    let running = super::running();
-    // a running Etterna only picks up a change through the noteskin's own code, so only when it's
-    // using that noteskin already, which it lists only if it was there as Etterna started
-    let restart = running && !(super::noteskin_dir(&root).join("NoteSkin.lua").is_file() && super::uses_noteskin(&at));
-    let converted = crate::skin_render::to_etterna(&dir, &root, &name)?;
-    let done = super::apply(&at, &converted, choice.speed, &keys, running)?;
-    std::fs::write(choice_file(b), serde_json::to_vec(choice).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    if running {
-        WATCH.store(true, Ordering::Relaxed);
+    })
+}
+
+// the page picking a skin or speed: a skin's edits stay with it
+pub(crate) fn pick(b: &Bridge, mut choice: Choice) -> Result<Value, String> {
+    if let Some(was) = saved(b).filter(|was| was.skin == choice.skin) {
+        choice.edits = was.edits;
     }
-    Ok(json!({ "running": running, "restart": restart, "keys": done }))
+    set_up(b, &choice)
+}
+
+// the skin page, editing for Etterna: the skin Etterna is set up from
+pub(crate) fn editing(b: &Bridge) -> Result<crate::skin::Found, &'static str> {
+    let choice = saved(b).ok_or("etterna")?;
+    let (dir, name, _, client, _) = source(b, &choice).map_err(|_| "etterna")?;
+    Ok(crate::skin::Found { dir, name, client, stored: false })
+}
+
+pub(crate) fn edited(b: &Bridge) -> bool {
+    saved(b).is_some_and(|c| !c.edits.is_empty())
+}
+
+pub(crate) fn applied(b: &Bridge) -> Value {
+    json!(saved(b).map(|c| c.edits).unwrap_or_default())
+}
+
+// edits made for one keymode, set up in Etterna; None takes every keymode's off
+pub(crate) fn apply_edits(b: &Bridge, keys: Option<(usize, String, Option<String>)>) -> Result<Value, String> {
+    let mut choice = saved(b).ok_or("Set Etterna up from a skin first.")?;
+    match keys {
+        Some((keys, edits, state)) => {
+            let state = state.and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+            choice.edits.insert(keys.to_string(), json!({ "edits": edits, "state": state }));
+        }
+        None => choice.edits.clear(),
+    }
+    set_up(b, &choice)
 }
 
 // every few seconds while a change waits on a running Etterna, and once as Hashi starts

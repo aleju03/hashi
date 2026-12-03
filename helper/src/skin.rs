@@ -95,7 +95,21 @@ fn cfg_size(game: &Path) -> Option<GameSize> {
     pixels(n("Width"), n("Height"))
 }
 
+// the skin page editing for Etterna: the skin Etterna is set up from, whose edits go only into Etterna
+static FOR_ETTERNA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn for_etterna() -> bool {
+    FOR_ETTERNA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_for_etterna(on: bool) {
+    FOR_ETTERNA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn current(b: &Bridge) -> Result<Found, &'static str> {
+    if for_etterna() {
+        return crate::etterna::app::editing(b);
+    }
     let (client, last, skin, game) = {
         let s = b.st();
         let last = s.reader.last_frame.as_ref().and_then(|f| f.get("client")?.as_str().map(str::to_string));
@@ -213,19 +227,33 @@ pub(crate) fn mirror(base: &Path, files: &Path, id: uuid::Uuid, list: &[(String,
     }
     let tag: String = h.finalize()[..6].iter().map(|b| format!("{b:02x}")).collect();
     let dir = base.join(format!("{id}-{tag}"));
-    if dir.is_dir() {
+    // a copy made while lazer was still writing the skin's files keeps what it had then, so it's only
+    // used again while every file is as big as lazer's
+    let from = |hash: &str| files.join(&hash[..1]).join(&hash[..2]).join(hash);
+    // the files taken: a name with no way out of the folder, and a hash lazer could have
+    let parts = |name: &str, hash: &str| {
+        let parts: Vec<String> = name.split(['/', '\\']).filter(|p| !p.is_empty()).map(String::from).collect();
+        let bad = parts.is_empty() || parts.iter().any(|p| p == "." || p == ".." || p.contains(':')) || hash.len() < 2 || !hash.is_ascii();
+        (!bad).then_some(parts)
+    };
+    let intact = || {
+        list.iter().all(|(name, hash)| {
+            let Some(parts) = parts(name, hash) else { return true };
+            let theirs = std::fs::metadata(from(hash)).map(|m| m.len());
+            let ours = std::fs::metadata(parts.iter().fold(dir.clone(), |d, p| d.join(p))).map(|m| m.len());
+            theirs.is_err() || theirs.ok() == ours.ok()
+        })
+    };
+    if dir.is_dir() && intact() {
         return Some(dir);
     }
     let part = base.join(format!("{id}-{tag}.part"));
     let _ = std::fs::remove_dir_all(&part);
     for (name, hash) in list {
-        let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
-        if parts.is_empty() || parts.iter().any(|p| *p == "." || *p == ".." || p.contains(':')) || hash.len() < 2 || !hash.is_ascii() {
-            continue;
-        }
+        let Some(parts) = parts(name, hash) else { continue };
         let to = parts.iter().fold(part.clone(), |d, p| d.join(p));
         std::fs::create_dir_all(to.parent()?).ok()?;
-        let from = files.join(&hash[..1]).join(&hash[..2]).join(hash);
+        let from = from(hash);
         if std::fs::hard_link(&from, &to).is_err() {
             let _ = std::fs::copy(&from, &to);
         }
@@ -241,6 +269,17 @@ pub(crate) fn mirror(base: &Path, files: &Path, id: uuid::Uuid, list: &[(String,
 
 pub(crate) fn info(b: &Bridge) -> Value {
     match current(b) {
+        Ok(f) if for_etterna() => json!({
+            "found": true,
+            "etterna": true,
+            "name": f.name,
+            "client": f.client,
+            "edited": crate::etterna::app::edited(b),
+            "stored": false,
+            "saves": true,
+            "unreadable": [],
+            "folder": f.dir.to_string_lossy(),
+        }),
         Ok(f) => json!({
             "found": true,
             "name": f.name,
@@ -402,7 +441,8 @@ pub(crate) fn selected_chart(b: &Bridge) -> Option<PathBuf> {
 }
 
 // notes for the preview to play: [column, time, end or null] in the map's own milliseconds
-pub(crate) async fn chart(b: &std::sync::Arc<Bridge>, play: Option<&str>) -> (u16, Value) {
+// `etterna`: the skin's being edited for Etterna, so the selected map is the chart picked there
+pub(crate) async fn chart(b: &std::sync::Arc<Bridge>, play: Option<&str>, etterna: bool) -> (u16, Value) {
     let mut replay = None;
     let mut mods = vec![];
     let bytes = match play {
@@ -414,6 +454,17 @@ pub(crate) async fn chart(b: &std::sync::Arc<Bridge>, play: Option<&str>) -> (u1
                 replay = crate::replays::read_blob(b, r).await.ok().map(|r| (r, item.play.is_lazer()));
             }
             crate::replays::read_blob(b, &chart).await.ok()
+        }
+        None if etterna => {
+            let chart = {
+                let s = b.st();
+                let key = s.reader.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str).map(String::from);
+                s.reader.ett_chart.clone().filter(|c| Some(&c.key) == key.as_ref())
+            };
+            match chart {
+                Some(c) => Some(c.osu.clone().into_bytes()),
+                None => return (404, json!({ "error": "No chart is selected in Etterna." })),
+            }
         }
         None => match selected_chart(b) {
             Some(path) => {

@@ -1415,7 +1415,7 @@ async function skinImported(name) {
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 500));
     try {
-      if ((await (await fetch(`${BRIDGE}/skin`)).json()).name === name) return true;
+      if ((await (await fetch(`${BRIDGE}/skin?for=osu`)).json()).name === name) return true;
     } catch {}
   }
   return false;
@@ -1460,12 +1460,16 @@ async function skinWrite(page, path) {
     }
     // read back off the skin, which keeps the % only as precisely as whole pixels
     if (path === "undo" || path === "apply") page.wide = null;
-    const reload = page.info.client !== "lazer"
+    const reload = page.info.etterna
+      ? body.restart ? "Etterna shows it after a restart." : body.running ? "Etterna shows it from the next song." : "Etterna shows it the next time it starts."
+      : page.info.client !== "lazer"
       ? "In osu!, press Ctrl+Alt+Shift+S to reload the skin."
       : page.info.stored
         ? "In lazer, switch to another skin and back to see it."
         : "Finish editing in lazer's skin editor to bring it in.";
-    const done = { apply: "Saved to the skin.", fix: "Saved them as PNGs.", undo: "Put the skin back as it was." }[path];
+    const done = page.info.etterna
+      ? { apply: "Saved to Etterna's noteskin.", undo: "Etterna's noteskin is the skin as it is again." }[path]
+      : { apply: "Saved to the skin.", fix: "Saved them as PNGs.", undo: "Put the skin back as it was." }[path];
     note = { ok: true, text: `${done} ${reload}` };
   } catch (e) {
     note = { ok: false, text: e.message || "Couldn't change the skin." };
@@ -1729,13 +1733,15 @@ function skinEditor(page) {
         el("button", { class: "key go", disabled: !changed || page.applying || page.loading, onclick: () => skinWrite(page, "apply-new") }, "Save as a new skin")),
       el("p", { class: "caption" }, "Lazer imports it and switches to it. To change this skin itself, use File, Edit externally in lazer's skin editor.")]
       : [el("div", { class: "skin-tools apply" },
-        el("button", { class: "key go", disabled: !differs || page.applying || page.loading, onclick: () => skinWrite(page, "apply") }, changed || !skinOwnEdits(skinApplied(page)) ? "Apply to skin" : `Put ${page.keys}K back`),
+        el("button", { class: "key go", disabled: !differs || page.applying || page.loading, onclick: () => skinWrite(page, "apply") }, changed || !skinOwnEdits(skinApplied(page)) ? (page.info?.etterna ? "Apply to Etterna" : "Apply to skin") : `Put ${page.keys}K back`),
         page.info?.edited && el("button", { class: "link", disabled: page.applying, onclick: () => skinWrite(page, "undo") }, "Undo the applied changes"),
         page.info?.stored && !page.asNew && el("button", { class: "link", disabled: page.applying, onclick: () => { page.asNew = true; render(); } }, "Save as a new skin instead")),
       page.info?.stored && page.asNew && el("div", { class: "skin-tools apply" },
         skinNameField(page),
         el("button", { class: "key", disabled: !changed || page.applying || page.loading, onclick: () => skinWrite(page, "apply-new") }, "Save as a new skin")),
-      page.info?.edited && el("p", { class: "caption" }, "These edits start from your skin as it was, so applying them replaces what was applied before."),
+      page.info?.etterna
+        ? el("p", { class: "caption" }, "Only Etterna's noteskin changes. The skin stays as it is in osu!.")
+        : page.info?.edited && el("p", { class: "caption" }, "These edits start from your skin as it was, so applying them replaces what was applied before."),
       page.info?.stored && el("p", { class: "caption" }, "Saved straight into lazer's copy of the skin. Lazer shows it once you switch to another skin and back.")],
     page.saved && el("p", { class: `status ${page.saved.ok ? "good" : "bad"}` }, page.saved.text));
 }

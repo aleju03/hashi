@@ -302,8 +302,8 @@
 }
 
 .ett-skin.on {
-  background: var(--osu-b5);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--osu-b3);
+  color: #fff;
 }
 
 .ett-skin .name {

@@ -4,7 +4,10 @@
 // file the noteskin reads as a song loads, and it applies them the way the theme's own menu does.
 
 pub(crate) mod app;
+pub(crate) mod chart;
 pub(crate) mod keys;
+pub(crate) mod score;
+pub(crate) mod songs;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -63,6 +66,22 @@ fn running_exe() -> Option<PathBuf> {
     None
 }
 
+// a file as Etterna names it, "/Songs/…", where it is on disk. Etterna lays the folders in
+// AdditionalFolders over its own, and the ones in AdditionalSongFolders under /AdditionalSongs
+pub(crate) fn song_file(root: &Path, named: &str) -> Option<PathBuf> {
+    let prefs = std::fs::read_to_string(root.join("Save").join("Preferences.ini")).unwrap_or_default();
+    let folders = |key: &str| -> Vec<PathBuf> {
+        let v = prefs.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or("");
+        v.split(',').map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from).collect()
+    };
+    let named = named.trim_start_matches('/');
+    let (dirs, rest) = match named.split_once('/') {
+        Some((top, rest)) if top.eq_ignore_ascii_case("AdditionalSongs") => (folders("AdditionalSongFolders"), rest),
+        _ => (std::iter::once(root.to_path_buf()).chain(folders("AdditionalFolders")).collect(), named),
+    };
+    dirs.into_iter().map(|d| d.join(rest)).find(|p| p.is_file())
+}
+
 pub(crate) fn noteskin_dir(root: &Path) -> PathBuf {
     root.join("NoteSkins").join("global").join(crate::skin_render::ETTERNA_NOTESKIN)
 }
@@ -110,7 +129,7 @@ pub(crate) fn apply(at: &Install, skin: &EtternaSkin, speed: f64, keys: &BTreeMa
         return Ok(done);
     }
     let mods = format!("C{}", cmod(speed, skin.receptor_size / 100.0));
-    modifiers(&at.profile.join("Etterna.xml"), &at.root, &skin.name, &mods)?;
+    modifiers(&at.profile.join("Etterna.xml"), &at.root, &skin.name, &mods, skin)?;
     if at.theme == "Rebirth" {
         player_config(&at.profile.join("Rebirth_settings").join("playerConfig.lua"), skin)?;
         if let Some(sheet) = &skin.judgements {
@@ -152,7 +171,7 @@ fn pending(at: &Install, skin: &EtternaSkin, speed: f64, keys: bool, version: &s
     for l in &skin.layouts {
         let (xy, size) = mode_values(l);
         let list = |v: &[(&str, f64)]| v.iter().map(|(k, n)| format!("{k} = {n}")).collect::<Vec<_>>().join(", ");
-        out.push_str(&format!("    [\"{}K\"] = {{ xy = {{ {} }}, size = {{ {} }} }},\n", l.keys, list(&xy), list(&size)));
+        out.push_str(&format!("    [\"{}K\"] = {{ xy = {{ {} }}, size = {{ {} }}, up = {} }},\n", l.keys, list(&xy), list(&size), l.up));
     }
     out.push_str("  },\n}\n");
     Ok(out)
@@ -168,8 +187,8 @@ fn mode_values(l: &crate::skin_render::EtternaLayout) -> (Vec<(&'static str, f64
     (xy, size)
 }
 
-// each game's modifiers: the speed, downscroll and the noteskin in place of whatever was there
-fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str) -> Result<(), String> {
+// each game's modifiers: the speed, the way up and the noteskin in place of whatever was there
+fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str, skin: &EtternaSkin) -> Result<(), String> {
     let text = std::fs::read_to_string(xml).map_err(|e| e.to_string())?;
     let (open, close) = ("<DefaultModifiers>", "</DefaultModifiers>");
     let mut out = text.clone();
@@ -182,8 +201,10 @@ fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str) -> Result<(),
         }
     };
     let mut inner = out[start..end].to_string();
-    for (game, _) in GAMES {
+    for (game, counts) in GAMES {
         let skins = noteskins(root, game);
+        // a game with several keycounts goes the way its usual one does: 4K for dance, 5K for pump
+        let up = counts.iter().find(|k| [4, 5].contains(*k)).or(counts.first()).and_then(|k| skin.layouts.iter().find(|l| l.keys == *k)).is_some_and(|l| l.up);
         let (o, c) = (format!("<{game}>"), format!("</{game}>"));
         let old = inner.find(&o).and_then(|s| inner[s..].find(&c).map(|e| (s, s + e + c.len())));
         let kept: Vec<String> = old
@@ -193,7 +214,10 @@ fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str) -> Result<(),
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty() && !is_speed(t) && !t.eq_ignore_ascii_case("reverse") && !skins.iter().any(|n| n.eq_ignore_ascii_case(t)))
             .collect();
-        let mut mods = vec![speed.to_string(), "Reverse".into()];
+        let mut mods = vec![speed.to_string()];
+        if !up {
+            mods.push("Reverse".into());
+        }
         mods.extend(kept);
         mods.push(noteskin.to_string());
         let line = format!("{o}{}{c}", mods.join(", "));
@@ -310,8 +334,64 @@ fn write_kept(file: &Path, text: &str) -> Result<(), String> {
     std::fs::rename(&part, file).map_err(|e| e.to_string())
 }
 
+// a song's background: its chart's #BACKGROUND, or else the image in its folder named like one, or else its biggest
+pub(crate) fn background(chart: &Path) -> Option<PathBuf> {
+    song_image(chart, "#BACKGROUND:", &["bg", "background"], false)
+}
+
+// the song's banner: the one named, one named like a banner, else a wide image
+pub(crate) fn banner(chart: &Path) -> Option<PathBuf> {
+    song_image(chart, "#BANNER:", &["bn", "banner"], true)
+}
+
+fn song_image(chart: &Path, tag: &str, like: &[&str], banner: bool) -> Option<PathBuf> {
+    let dir = chart.parent()?;
+    let images: Vec<(PathBuf, String, u64)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let image = [".png", ".jpg", ".jpeg", ".bmp"].iter().any(|x| name.ends_with(x));
+            let size = e.metadata().ok().filter(|m| m.is_file())?.len();
+            image.then_some((path, name, size))
+        })
+        .collect();
+    let bytes = crate::read_capped_sync(chart, crate::MAX_CHART_BYTES).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // tags are matched in any case, and the file named too: the songs come from windows
+    let named = text.to_ascii_uppercase().find(tag).and_then(|at| {
+        let rest = &text[at + tag.len()..];
+        let value = rest[..rest.find(';').unwrap_or(rest.len())].trim().to_lowercase();
+        (!value.is_empty()).then_some(value)
+    });
+    let by_name = named.and_then(|n| images.iter().find(|(_, name, _)| *name == n));
+    let like_one = || images.iter().find(|(_, name, _)| like.iter().any(|l| name.contains(l)));
+    // a banner is far wider than tall; a background, the biggest image there
+    let wide = || images.iter().find(|(p, _, _)| image::image_dimensions(p).ok().is_some_and(|(w, h)| h > 0 && f64::from(w) / f64::from(h) > 2.5));
+    let biggest = || images.iter().max_by_key(|(_, _, size)| *size);
+    let found = by_name.or_else(like_one);
+    if banner { found.or_else(wide) } else { found.or_else(biggest) }.map(|(p, _, _)| p.clone())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn songs_in_extra_folders_are_found() {
+        let dir = std::env::temp_dir().join(format!("hashi-ett-songs-{}", std::process::id()));
+        let (root, extra) = (dir.join("etterna"), dir.join("more songs"));
+        for d in [root.join("Save"), root.join("Songs/a/b"), extra.join("c/d")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(root.join("Save/Preferences.ini"), format!("[Options]\nAdditionalSongFolders={}\n", extra.display())).unwrap();
+        std::fs::write(root.join("Songs/a/b/x.sm"), "").unwrap();
+        std::fs::write(extra.join("c/d/y.ssc"), "").unwrap();
+        assert_eq!(super::song_file(&root, "/Songs/a/b/x.sm"), Some(root.join("Songs/a/b/x.sm")));
+        assert_eq!(super::song_file(&root, "/AdditionalSongs/c/d/y.ssc"), Some(extra.join("c/d/y.ssc")));
+        assert_eq!(super::song_file(&root, "/Songs/c/d/y.ssc"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn speed_matches_osu() {
         // lazer's 31 at Etterna's own size, and on a notefield 1.28 times as big
@@ -351,7 +431,7 @@ mod tests {
         let name = std::env::var("HASHI_SKIN_NAME").unwrap();
         let speed: f64 = std::env::var("HASHI_SPEED").unwrap().parse().unwrap();
         let at = super::find(&root).unwrap();
-        let converted = crate::skin_render::to_etterna(std::path::Path::new(&skin), &root, &name).unwrap();
+        let converted = crate::skin_render::to_etterna(std::path::Path::new(&skin), &root, &name, &Default::default(), None).unwrap();
         let running = std::env::var("HASHI_RUNNING").is_ok();
         let keys = crate::realm::Realm::open(std::fs::read(format!("{}/.local/share/osu/client.realm", std::env::var("HOME").unwrap())).unwrap()).map(|r| super::keys::from_lazer(&r)).unwrap_or_default();
         println!("{:?}", super::apply(&at, &converted, speed, &keys, running).unwrap());

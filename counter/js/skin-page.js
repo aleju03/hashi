@@ -7,10 +7,15 @@ const SKIN_WHY = {
   builtin: "Lazer's built-in skins aren't shown here, only ones you've imported.",
   missing: "Can't find this skin's folder in osu!'s Skins.",
   unknown: "Open osu! to see your skin here.",
+  etterna: "Set Etterna up from an osu! skin first, in the settings.",
 };
 
-// from: a play to watch (id), where in its map to start (map ms), and the analysis to go back to
-function openSkin(from = null) {
+// which game the page edits for, on every load of the skin
+const skinFor = (page) => `?for=${page.ett ? "etterna" : "osu"}`;
+
+// from: a play to watch (id), where in its map to start (map ms), and the analysis to go back to.
+// ett: edits for Etterna's noteskin only, by default while Etterna is the game shown
+function openSkin(from = null, ett = !from && etternaShown(snapshot.reader)) {
   const back = from && analysis;
   settingsOpen = goalsOpen = notesOpen = reportOpen = false;
   profilePage = null;
@@ -19,8 +24,9 @@ function openSkin(from = null) {
   dropCutter();
   board = null;
   clearTimeout(boardTimer);
-  const keys = Math.round((from ? from.keys : null) ?? snapshot.reader.map?.keys ?? snapshot.plays[0]?.play.keys ?? 4);
+  const keys = Math.round((from ? from.keys : null) ?? (ett ? etternaMap()?.keys : snapshot.reader.map?.keys) ?? snapshot.plays[0]?.play.keys ?? 4);
   skinPage = {
+    ett,
     source: from ? "play" : ["mix", "lns", "selected"].find((s) => s === stored(SKIN_SOURCE, "mix")) ?? "mix", play: from, back, map: null,
     keys: keys >= 4 && keys <= 10 ? keys : 4, info: null, stamp: Date.now(), loading: true, error: null,
     // kept across renders so the running preview isn't torn down by every update
@@ -52,7 +58,7 @@ async function watchSkin(page) {
     if (skinPage !== page || document.hidden || page.loading || page.applying) continue;
     let info;
     try {
-      info = await (await fetch(`${BRIDGE}/skin`)).json();
+      info = await (await fetch(`${BRIDGE}/skin${skinFor(page)}`)).json();
     } catch {
       continue;
     }
@@ -79,9 +85,18 @@ const STAGE = `<path d="M.5 .5v9M9.5 .5v9"/><circle cx="2.9" cy="7.6" r="1.3"/><
 
 function closeSkin() {
   const back = skinPage?.back;
+  if (skinPage?.ett) fetch(`${BRIDGE}/skin?for=osu`).catch(() => {});
   skinPage = null;
   if (back) analysis = back;
   render();
+}
+
+// the Etterna setup's skin picker, in the settings
+function skinToEtterna() {
+  closeSkin();
+  if (!settingsOpen) toggleSettings();
+  openEtterna();
+  ettPage.fromSkin = true;
 }
 
 const skinSwappable = (p) => p.live && !p.loading && !SKIN_FREEZE && p.live.scene.columns.length === p.keys;
@@ -96,10 +111,10 @@ async function skinSource(p, source, picked = false) {
     swapSkinChart(p);
     return render();
   }
-  if (source === "selected") p.followed = snapshot.reader.map ? boardKey(snapshot.reader.map) : null;
+  if (source === "selected") p.followed = skinSelectedKey(p);
   // a failed read leaves the preview as it was
   try {
-    const query = source === "play" ? `?play=${encodeURIComponent(p.play.id)}` : "";
+    const query = source === "play" ? `?play=${encodeURIComponent(p.play.id)}` : p.ett ? "?for=etterna" : "";
     const res = await fetch(`${BRIDGE}/skin/chart${query}`);
     const body = await res.json();
     if (skinPage !== p || p.want !== source) return;
@@ -125,10 +140,16 @@ async function skinSource(p, source, picked = false) {
 // runs on every render; `followed` is set before the read, so a map that fails isn't read again
 function skinFollow() {
   const p = skinPage;
-  const selected = snapshot.reader.map;
-  if (!p || (p.want ?? p.source) !== "selected" || !selected || p.loading || !p.info?.found) return;
-  if (boardKey(selected) === p.followed) return;
+  const key = p && skinSelectedKey(p);
+  if (!p || (p.want ?? p.source) !== "selected" || !key || p.loading || !p.info?.found) return;
+  if (key === p.followed) return;
   skinSource(p, "selected");
+}
+
+// the map picked in the game the skin is for: Etterna's chart when it's made for Etterna
+function skinSelectedKey(p) {
+  if (p.ett) return etternaMap()?.chart ?? null;
+  return snapshot.reader.map ? boardKey(snapshot.reader.map) : null;
 }
 
 // `forget` drops the last skin's edits, just before the new one's applied edits come back
@@ -139,7 +160,7 @@ async function loadSkin(forget = false) {
   page.error = page.noMap = null;
   render();
   try {
-    page.info = await (await fetch(`${BRIDGE}/skin`)).json();
+    page.info = await (await fetch(`${BRIDGE}/skin${skinFor(page)}`)).json();
     page.applied = page.info?.found ? await fetch(`${BRIDGE}/skin/applied`).then((r) => r.json()).catch(() => ({})) : {};
   } catch {
     page.error = "Couldn't reach Hashi's helper.";
@@ -206,7 +227,8 @@ function skinView() {
     el("div", { class: "head" },
       el("p", { class: "say" }, "Skin editor"),
       el("button", { class: "link back", onclick: closeSkin }, p.back ? "Back to the analysis" : "Back to plays")),
-    info?.found && el("p", { class: "caption" }, info.name, info.client === "lazer" && " (lazer)"),
+    info?.found && el("p", { class: "caption" }, info.name, info.client === "lazer" && " (lazer)", info.etterna && ", for Etterna",
+      info.etterna && [" ", el("button", { class: "link", onclick: skinToEtterna }, "Change")]),
     info && !info.found && el("p", { class: "caption" }, SKIN_WHY[info.why] ?? SKIN_WHY.unknown),
     info?.found && info.unreadable?.length > 0 && !SKIN_FREEZE && skinUnreadable(p),
     p.error && el("p", { class: "status bad" }, p.error),

@@ -174,6 +174,10 @@ fn buttons(keys: usize) -> Option<(&'static str, Vec<String>)> {
 // what a key is called in this Etterna. None when it types something Etterna can't take, like ñ
 pub(crate) trait Names {
     fn name(&self, key: Key) -> Option<String>;
+    // what a key Etterna can't take types, to say why
+    fn typed(&self, _key: Key) -> Option<String> {
+        None
+    }
 }
 
 pub(crate) struct Us;
@@ -211,9 +215,20 @@ impl Names for X11 {
         if !key.printable {
             return Some(key.us.to_string());
         }
+        x_name(self.sym(key)?)
+    }
+
+    fn typed(&self, key: Key) -> Option<String> {
+        let c = char::from_u32(self.sym(key)?).filter(|c| !c.is_control())?;
+        Some(c.to_string())
+    }
+}
+
+impl X11 {
+    fn sym(&self, key: Key) -> Option<u32> {
         // X's key codes are Linux's plus 8
         let at = usize::from((key.code + 8).checked_sub(self.first)?) * self.per;
-        x_name(*self.syms.get(at)?)
+        self.syms.get(at).copied()
     }
 }
 
@@ -250,6 +265,8 @@ pub(crate) struct Outcome {
     pub keys: usize,
     // the columns whose key Etterna can't take, counted from 1; those keep Etterna's
     pub kept: Vec<usize>,
+    // what the first of those types on this keyboard, when it's known
+    pub typed: Option<String>,
 }
 
 // writes each keycount's keys into Keymaps.ini in player 1's third slot, where Etterna's own key
@@ -261,12 +278,17 @@ pub(crate) fn write(file: &Path, keys: &BTreeMap<usize, Vec<Option<Key>>>, names
     let mut out = vec![];
     for (&count, cols) in keys {
         let Some((game, buttons)) = buttons(count) else { continue };
-        let mut done = Outcome { keys: count, kept: vec![] };
+        let mut done = Outcome { keys: count, kept: vec![], typed: None };
         let mut set: Vec<(String, String)> = vec![];
         for (i, (button, key)) in buttons.iter().zip(cols).enumerate() {
             match key.and_then(|k| names.name(k)) {
                 Some(n) => set.push((format!("1_{button}"), format!("::Key_{n}"))),
-                None => done.kept.push(i + 1),
+                None => {
+                    done.kept.push(i + 1);
+                    if done.typed.is_none() {
+                        done.typed = key.and_then(|k| names.typed(k));
+                    }
+                }
             }
         }
         let taken: Vec<String> = set.iter().map(|(_, v)| v.trim_start_matches(':').to_string()).collect();

@@ -2,12 +2,14 @@
 // column a fixed width (64 for 4K and 7K) and draws a texture at its own size, so every piece is
 // redrawn at the size it has in the skin, in Etterna's units, at twice the pixels ("doubleres").
 // The pieces are laid out for downscroll, osu!'s default, with the receptor where the skin's hit
-// position is: NoteSkin.lua picks each column's art by keycount and lines it up.
+// position is, and mirrored for upscroll as osu! mirrors the whole stage: NoteSkin.lua picks each
+// column's art by keycount and lines it up, the way up Etterna is playing.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::canvas::{Canvas, Draw, Texture};
+use super::edit;
 use super::load::{self, Asset, Profile};
 use super::{defaults, s_position, HINT_SCALE, LAZER_BODY_SPAN, UNIT};
 use tiny_skia::BlendMode;
@@ -36,10 +38,14 @@ pub(crate) struct Layout {
     pub combo_y: f64,
     // the noteskin draws the combo in the skin's digits, so the theme's stays hidden
     pub own_combo: bool,
+    // played upscroll: Etterna without Reverse
+    pub up: bool,
 }
 
 // `skin` is the osu! skin's folder, `etterna` Etterna's own (the one with NoteSkins and Assets)
-pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Converted, String> {
+// `edits`: the skin page's edits by keymode, made for Etterna only and drawn in on the way
+// `up`: the game's own scroll direction where it has one (lazer's), else the skin's UpsideDown
+pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str, edits: &std::collections::BTreeMap<usize, String>, up: Option<bool>) -> Result<Converted, String> {
     let folder = NOTESKIN.to_string();
     let dir = etterna.join("NoteSkins").join("global").join(&folder);
     // never over a noteskin someone else made
@@ -51,6 +57,14 @@ pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Convert
     std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
 
     let opened = load::Skin::open(skin);
+    let sources: edit::Sources = Default::default();
+    let import = |keys: usize| -> Result<(load::Settings, Profile), String> {
+        let (settings, own) = load::import_from(&opened, keys)?;
+        Ok(match edits.get(&keys) {
+            Some(e) => (settings, edit::apply(&own, &edit::Edits::parse(e), keys, &opened, &sources, true).0),
+            None => (settings, own),
+        })
+    };
     let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0).to_string();
     let mut lua = Lua { version: version.clone(), ..Lua::default() };
     let mut judgements = None;
@@ -58,23 +72,34 @@ pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Convert
     // a column and its gap there fill Etterna's 64. Other keycounts get their gaps from the theme's
     // column spacing
     let zoom = {
-        let (_, own) = load::import_from(&opened, 4)?;
+        let (_, own) = import(4)?;
         pitch(&defaults::fill(&own, 4), 4) / 64.0
     };
     let mut layouts = vec![];
     for (keys, spacing) in GAMES {
-        let (settings, own) = load::import_from(&opened, keys)?;
+        let (settings, own) = import(keys)?;
         let p = defaults::fill(&own, keys);
+        let up = up.unwrap_or(settings.upscroll);
+        if keys == 4 {
+            lua.up = up;
+        }
         let hit = s_position(p.hit_position, settings.hit_position) * UNIT;
         let units = 1.0 / zoom;
         for col in 0..keys {
             column(&part, &p, keys, col, hit, units, &mut lua)?;
         }
+        sides(&part, &p, keys, hit, units, &mut lua)?;
+        if let Some(off) = shifts(&p, keys, units) {
+            let list: Vec<String> = off.iter().map(|o| format!("{o:.3}")).collect();
+            let _ = writeln!(lua.shifts, "    [{keys}] = {{ {} }},", list.join(", "));
+        }
         if keys == 4 {
             judgements = sheet(&p);
         }
-        let notefield_y = 76.0 - hit;
-        let own_combo = combo(&part, &p, &settings, keys, zoom, notefield_y, &mut lua)?;
+        // upscroll mirrors it all: the receptors 164 above the middle, 76 from the top
+        let mirror = |y: f64| if up { -y } else { y };
+        let notefield_y = mirror(76.0 - hit);
+        let own_combo = combo(&part, &p, &settings, keys, zoom, 76.0 - hit, &mut lua)?;
         let from_top = |own: Option<f64>, fallback: f64| 480.0 - s_position(own, fallback) * UNIT;
         let gap = pitch(&p, keys) / zoom - spacing;
         layouts.push(Layout {
@@ -85,15 +110,20 @@ pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Convert
             // Rebirth spreads even keycounts half a gap to the left, put back here
             notefield_x: if keys % 2 == 0 { gap * zoom / 2.0 } else { 0.0 },
             spacing: gap,
-            judgement_y: from_top(p.score_position, settings.score_position) - 240.0,
+            judgement_y: mirror(from_top(p.score_position, settings.score_position) - 240.0),
             // at rest a judgement is 0.7 of its art in osu!'s 768ths
             judgement_zoom: UNIT * 0.7,
-            combo_y: from_top(p.combo_position, settings.combo_position) - 240.0,
+            combo_y: mirror(from_top(p.combo_position, settings.combo_position) - 240.0),
             own_combo,
+            up,
         });
     }
     std::fs::write(part.join("NoteSkin.lua"), lua.script()).map_err(|e| e.to_string())?;
-    std::fs::write(part.join("metrics.ini"), METRICS.replace("--SHORT--", &format!("{}", lua.body_short.round() as i64)).replace("--UNDER--", &format!("{}", -(lua.body_under_head.round() as i64)))).map_err(|e| e.to_string())?;
+    // the body's offsets go by the end on top: with Reverse that's the tail, without it the head. One
+    // metrics file for every game, so 4K's way up decides
+    let (short, under) = (lua.body_short.round() as i64, lua.body_under_head.round() as i64);
+    let (start, stop) = if lua.up { (under, -short) } else { (short, -under) };
+    std::fs::write(part.join("metrics.ini"), METRICS.replace("--START--", &start.to_string()).replace("--STOP--", &stop.to_string())).map_err(|e| e.to_string())?;
     let mut empty = Canvas::new(2, 2);
     empty.pixmap.fill(tiny_skia::Color::TRANSPARENT);
     std::fs::write(part.join(format!("Hashi Blank {version}.png")), empty.pixmap.encode_png().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -119,6 +149,31 @@ pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str) -> Result<Convert
 // skin swapped into this one needs no restart
 pub(crate) const NOTESKIN: &str = "Hashi";
 
+// each column's middle from the first's, in the skin's 480ths, with its own width and gaps
+fn middles(p: &Profile, keys: usize) -> Vec<f64> {
+    let width = |c: usize| p.column_widths.get(c).copied().unwrap_or(p.column_width).max(8.0);
+    let gap = |c: usize| if p.column_spacings.is_empty() { p.column_spacing } else { p.column_spacings.get(c).copied().unwrap_or(0.0) }.max(0.0);
+    let mut out = vec![0.0];
+    for c in 1..keys {
+        let last = out[c - 1];
+        out.push(last + width(c - 1) / 2.0 + gap(c - 1) + width(c) / 2.0);
+    }
+    out
+}
+
+// how far each column sits from where Etterna's even spacing puts it, in Etterna's units, the stage
+// kept centred: a skin with a gap only in the middle, or columns of their own widths. None when even
+fn shifts(p: &Profile, keys: usize, units: f64) -> Option<Vec<f64>> {
+    let m = middles(p, keys);
+    let even = pitch(p, keys);
+    let mut off: Vec<f64> = m.iter().enumerate().map(|(i, x)| (x - i as f64 * even) * units).collect();
+    let centre = (off[0] + off[keys - 1]) / 2.0;
+    for o in &mut off {
+        *o -= centre;
+    }
+    off.iter().any(|o| o.abs() > 0.05).then_some(off)
+}
+
 // a column and the gap after it, in the skin's 480ths: what Etterna's spacing stands for
 fn pitch(p: &Profile, keys: usize) -> f64 {
     let width = p.column_widths.first().copied().unwrap_or(p.column_width).max(8.0);
@@ -142,6 +197,13 @@ struct Lua {
     body_under_head: f64,
     // per keycount, the skin's combo where osu! draws it, from the first column's receptor
     combos: String,
+    // per keycount, the stage's side and bottom art from the last column: which, and its left edge and
+    // bottom from that column's receptor
+    sides: String,
+    // 4K is played upscroll
+    up: bool,
+    // per keycount, each column's shift from Etterna's even spacing, where the skin's aren't even
+    shifts: String,
 }
 
 impl Lua {
@@ -158,7 +220,7 @@ impl Lua {
         for (c, [r, g, b, a]) in &self.backgrounds {
             let _ = writeln!(backgrounds, "    [\"{c}\"] = {{ {r:.3}, {g:.3}, {b:.3}, {a:.3} }},");
         }
-        SCRIPT.replace("--VERSION--", &self.version).replace("--HAVE--", &have).replace("--COLUMNS--", &columns).replace("--BACKGROUNDS--", &backgrounds).replace("--COMBOS--", &self.combos)
+        SCRIPT.replace("--VERSION--", &self.version).replace("--HAVE--", &have).replace("--COLUMNS--", &columns).replace("--BACKGROUNDS--", &backgrounds).replace("--COMBOS--", &self.combos).replace("--SIDES--", &self.sides).replace("--SHIFTS--", &self.shifts)
     }
 }
 
@@ -193,6 +255,16 @@ fn redraw(tex: &Texture, src: [f64; 4], w: f64, h: f64) -> Option<Vec<u8>> {
 // at one with clear edges
 fn pot(px: f64) -> u32 {
     (px.round().max(1.0) as u32).next_power_of_two().min(4096)
+}
+
+fn upside_down(px: &tiny_skia::Pixmap) -> Option<Vec<u8>> {
+    let mut out = px.clone();
+    let row = px.width() as usize * 4;
+    let h = px.height() as usize;
+    for y in 0..h {
+        out.data_mut()[y * row..(y + 1) * row].copy_from_slice(&px.data()[(h - 1 - y) * row..(h - y) * row]);
+    }
+    out.encode_png().ok()
 }
 
 fn whole(tex: &Texture) -> [f64; 4] {
@@ -235,6 +307,7 @@ fn column(dir: &Path, p: &Profile, keys: usize, col: usize, hit: f64, units: f64
         let mut c = Canvas::new(pw, ph);
         c.image_part(tex, [0.0, (tex.height() - slice) / 2.0, tex.width(), slice], [(pw as f64 - w * 2.0) / 2.0, 0.0, w * 2.0, ph as f64], Draw { mips: true, ..Draw::default() });
         write(dir, lua, format!("{id} Hold Body"), c.pixmap.encode_png().ok())?;
+        write(dir, lua, format!("{id} Hold Body Up"), upside_down(&c.pixmap))?;
         // the 480ths one texel row spans: lazer stretches its art's full height over a fixed span
         let full = tex.height().max(asset.source_height.unwrap_or(0.0));
         let per_row = if p.lazer_bodies { LAZER_BODY_SPAN / full } else { UNIT / asset.scale } * units;
@@ -265,6 +338,8 @@ fn column(dir: &Path, p: &Profile, keys: usize, col: usize, hit: f64, units: f64
             c.image(tex, x0, y, w * 2.0, h, Draw { mips: true, ..Draw::flipped(y * 2.0 + h) });
         }
         write(dir, lua, format!("{id} Hold Cap"), c.pixmap.encode_png().ok())?;
+        // upscroll draws the hold the other way up, the end past the tail at the bottom
+        write(dir, lua, format!("{id} Hold Cap Up"), upside_down(&c.pixmap))?;
     }
     if keys == 4 && col == 0 {
         lua.body_short = short;
@@ -306,8 +381,41 @@ fn column(dir: &Path, p: &Profile, keys: usize, col: usize, hit: f64, units: f64
     Ok(())
 }
 
+// StageLeft and StageRight as osu! draws them, the screen's height at their own width against the
+// stage's edges, and StageBottom at its own size on the screen's bottom, under the stage's middle
+fn sides(dir: &Path, p: &Profile, keys: usize, hit: f64, units: f64, lua: &mut Lua) -> Result<(), String> {
+    let id = format!("{keys}K{keys}");
+    let width = |col: usize| p.column_widths.get(col).copied().unwrap_or(p.column_width).max(8.0) * units;
+    let right = width(keys - 1) / 2.0;
+    let left = -middles(p, keys)[keys - 1] * units - width(0) / 2.0;
+    let mut out = String::new();
+    let stage = &p.stage;
+    for (asset, name) in [(stage.left.as_ref(), "Stage Left"), (stage.right.as_ref(), "Stage Right"), (stage.bottom.as_ref(), "Stage Bottom")] {
+        let Some((asset, tex)) = first(asset) else { continue };
+        let (w, h, x) = match name {
+            "Stage Bottom" => {
+                let (w, h) = (asset.native_width(tex) * units, asset.native_height(tex) * units);
+                (w, h, (left + right - w) / 2.0)
+            }
+            _ => {
+                let w = asset.native_width(tex) * UNIT * units;
+                (w, 480.0 * units, if name == "Stage Left" { left - w } else { right })
+            }
+        };
+        if w < 0.5 || h < 0.5 {
+            continue;
+        }
+        write(dir, lua, format!("{id} {name}"), redraw(tex, whole(tex), w, h))?;
+        let _ = write!(out, "{{ piece = \"{name}\", x = {x:.3}, y = {:.3} }}, ", hit * units);
+    }
+    if !out.is_empty() {
+        let _ = writeln!(lua.sides, "    [\"{id}\"] = {{ {out}}},");
+    }
+    Ok(())
+}
+
 // the combo in the skin's digits: "Hashi Combo 0 <version>.png" and on, written once, and where and how big
-// they're drawn for this keycount, in the last column's units
+// they're drawn for this keycount, in the last column's units. `notefield_y` is downscroll's
 fn combo(dir: &Path, p: &Profile, settings: &load::Settings, keys: usize, zoom: f64, notefield_y: f64, lua: &mut Lua) -> Result<bool, String> {
     let Some(font) = p.combo.as_ref().filter(|_| !p.combo_hidden) else { return Ok(false) };
     let digits: Option<Vec<(&Asset, &Texture)>> = (0..10).map(|d| first(font.digits.get(d)?.as_ref())).collect();
@@ -325,13 +433,15 @@ fn combo(dir: &Path, p: &Profile, settings: &load::Settings, keys: usize, zoom: 
     // the receptors sit 164 + notefield_y below the player's middle, the combo's middle is where the
     // skin puts it
     let y = 480.0 - s_position(p.combo_position, settings.combo_position) * UNIT - 240.0;
-    let y = (y - 164.0 - notefield_y) / zoom + p.combo_origin * tallest;
-    let x = -(keys as f64 - 1.0) / 2.0 * pitch(p, keys) / zoom;
+    let from_receptor = (y - 164.0 - notefield_y) / zoom;
+    // upscroll mirrors where it is, not the digits
+    let (y, y_up) = (from_receptor + p.combo_origin * tallest, -from_receptor + p.combo_origin * tallest);
+    let x = -middles(p, keys)[keys - 1] / 2.0 / zoom;
     let mut sz = String::new();
     for (w, h) in &sizes {
         let _ = write!(sz, "{{ {w:.3}, {h:.3} }}, ");
     }
-    let _ = writeln!(lua.combos, "    [\"{keys}\"] = {{ x = {x:.3}, y = {y:.3}, cell = {cell:.3}, overlap = {:.3}, sizes = {{ {sz}}} }},", font.overlap * unit);
+    let _ = writeln!(lua.combos, "    [\"{keys}\"] = {{ x = {x:.3}, y = {y:.3}, y_up = {y_up:.3}, cell = {cell:.3}, overlap = {:.3}, sizes = {{ {sz}}} }},", font.overlap * unit);
     Ok(true)
 }
 
@@ -382,8 +492,8 @@ FallbackNoteSkin=common
 
 [NoteDisplay]
 UseStretchHolds=0
-StartDrawingHoldBodyOffsetFromHead=--SHORT--
-StopDrawingHoldBodyOffsetFromTail=--UNDER--
+StartDrawingHoldBodyOffsetFromHead=--START--
+StopDrawingHoldBodyOffsetFromTail=--STOP--
 HoldLetGoGrayPercent=0.5
 FlipHeadAndTailWhenReverse=1
 FlipHoldBodyWhenReverse=0
@@ -392,7 +502,8 @@ TapHoldRollOnRowMeansHold=1
 ";
 
 const SCRIPT: &str = r#"-- made by Hashi from an osu! skin. Each column's art is picked by keycount, laid out for
--- downscroll with the receptor at the skin's hit position
+-- downscroll with the receptor at the skin's hit position, and mirrored when Etterna plays
+-- without Reverse
 local common = ... or {}
 local ret = {}
 for k, v in pairs(common) do ret[k] = v end
@@ -402,6 +513,9 @@ local version = "--VERSION--"
 local have = {
 --HAVE--}
 
+local sides = {
+--SIDES--}
+
 local columns = {
 --COLUMNS--}
 
@@ -410,6 +524,9 @@ local backgrounds = {
 
 local combos = {
 --COMBOS--}
+
+local shifts = {
+--SHIFTS--}
 
 local function column_id()
     local style = GAMESTATE:GetCurrentStyle()
@@ -433,6 +550,17 @@ local function column_id()
     return found and (keys .. "K" .. found) or nil
 end
 
+-- upscroll: Etterna without Reverse, as the notefield loading this has it
+local function upscroll()
+    local ok, reverse = pcall(function() return GAMESTATE:GetPlayerState():GetCurrentPlayerOptions():UsingReverse() end)
+    return ok and reverse == false
+end
+
+-- `y` below the receptor in downscroll; in upscroll above it, the art upside down
+local function place(self, y, up)
+    if up then self:y(-y):zoomy(-1) else self:y(y) end
+end
+
 local function path(id, piece)
     local name = id .. " " .. piece
     return have[name] and NOTESKIN:GetPath(id, piece) or nil
@@ -449,13 +577,13 @@ end
 
 -- the combo in the skin's digits, centred over the stage as osu! draws it; hidden at 0. It's drawn
 -- with the last column's explosions, the layer over every column's background and the notes
-local function combo(id)
+local function combo(id, up)
     local keys, col = id:match("^(%d+)K(%d+)$")
     local c = keys == col and combos[keys]
     if not c then return nil end
     local slots = 6
     local f = Def.ActorFrame {
-        InitCommand = function(self) self:xy(c.x, c.y):visible(false) end,
+        InitCommand = function(self) self:xy(c.x, up and c.y_up or c.y):visible(false) end,
         ComboChangedMessageCommand = function(self, params)
             local stats = params.PlayerStageStats
             local n = stats and stats:GetCurrentCombo() or 0
@@ -491,10 +619,38 @@ local function combo(id)
     return f
 end
 
-local function receptor(id)
+-- Etterna spaces columns evenly, the theme spreading them by its spacing; columns the skin spaces
+-- its own way are put back where it has them, after the theme places them as a song starts
+local function spread(keys)
+    local off = shifts[keys]
+    local top = SCREENMAN:GetTopScreen()
+    local nf = off and top and top:GetDescendant("PlayerP1", "NoteField")
+    if not nf then return end
+    local cols = nf:get_column_actors()
+    local inc = MovableValues and MovableValues.NoteFieldSpacing or 0
+    local half = math.floor(#cols / 2)
+    for i, col in ipairs(cols) do
+        col:x((i - half - 1) * inc + (off[i] or 0))
+    end
+end
+
+local function receptor(id, up)
     local c = columns[id]
     local bg = backgrounds[id] or { 0, 0, 0, 1 }
     local t = Def.ActorFrame {}
+    local keys = tonumber(id:match("^(%d+)K1$"))
+    if keys and shifts[keys] then
+        -- the theme sets them as gameplay begins and again for a playlist's next song
+        local wait = 0
+        t.InitCommand = function(self)
+            self:SetUpdateFunction(function(_, delta)
+                wait = wait - delta
+                if wait > 0 then return end
+                wait = 0.25
+                pcall(spread, keys)
+            end)
+        end
+    end
     t[#t + 1] = Def.Quad {
         InitCommand = function(self)
             -- the whole column, above and below the line, so it reads the same both ways up
@@ -504,7 +660,7 @@ local function receptor(id)
     local light = path(id, "Stage Light")
     if light then
         t[#t + 1] = sprite(light, function(self)
-            self:valign(1):y(c.light):diffusealpha(0)
+            place(self:valign(1):diffusealpha(0), c.light, up)
         end) .. {
             PressCommand = function(self) self:finishtweening():diffusealpha(1) end,
             LiftCommand = function(self) self:finishtweening():linear(0.12):diffusealpha(0) end,
@@ -512,17 +668,17 @@ local function receptor(id)
     end
     local hint = path(id, "Stage Hint")
     if hint then
-        t[#t + 1] = sprite(hint, function(self) end)
+        t[#t + 1] = sprite(hint, function(self) place(self, 0, up) end)
     end
-    local up, down = path(id, "Key Up"), path(id, "Key Down")
-    if up then
-        t[#t + 1] = sprite(up, function(self) self:valign(1):y(c.gap) end) .. {
-            PressCommand = function(self) self:visible(down == nil) end,
+    local key_up, key_down = path(id, "Key Up"), path(id, "Key Down")
+    if key_up then
+        t[#t + 1] = sprite(key_up, function(self) place(self:valign(1), c.gap, up) end) .. {
+            PressCommand = function(self) self:visible(key_down == nil) end,
             LiftCommand = function(self) self:visible(true) end,
         }
     end
-    if down then
-        t[#t + 1] = sprite(down, function(self) self:valign(1):y(c.gap):visible(false) end) .. {
+    if key_down then
+        t[#t + 1] = sprite(key_down, function(self) place(self:valign(1):visible(false), c.gap, up) end) .. {
             PressCommand = function(self) self:visible(true) end,
             LiftCommand = function(self) self:visible(false) end,
         }
@@ -530,27 +686,30 @@ local function receptor(id)
     return t
 end
 
-local function explosion(id)
+local function explosion(id, up)
     local t = Def.ActorFrame {}
     local tap, hold = path(id, "Glow Tap"), path(id, "Glow Hold")
     if tap then
         local glow = function(self)
             self:finishtweening():diffusealpha(1):linear(0.17):diffusealpha(0)
         end
-        t[#t + 1] = sprite(tap, function(self) self:blend("BlendMode_Add"):diffusealpha(0) end) .. {
+        t[#t + 1] = sprite(tap, function(self) place(self:blend("BlendMode_Add"):diffusealpha(0), 0, up) end) .. {
             W1Command = glow, W2Command = glow, W3Command = glow, W4Command = glow, W5Command = glow,
             HeldCommand = glow,
         }
     end
     if hold then
-        t[#t + 1] = sprite(hold, function(self) self:blend("BlendMode_Add"):visible(false) end) .. {
+        t[#t + 1] = sprite(hold, function(self) place(self:blend("BlendMode_Add"):visible(false), 0, up) end) .. {
             HoldingOnCommand = function(self) self:visible(true) end,
             HoldingOffCommand = function(self) self:visible(false) end,
             RollOnCommand = function(self) self:visible(true) end,
             RollOffCommand = function(self) self:visible(false) end,
         }
     end
-    local digits = combo(id)
+    for _, s in ipairs(sides[id] or {}) do
+        t[#t + 1] = sprite(path(id, s.piece), function(self) place(self:halign(0):valign(1):x(s.x), s.y, up) end)
+    end
+    local digits = combo(id, up)
     if digits then
         t[#t + 1] = digits
     end
@@ -576,6 +735,18 @@ local blanks = {
     ["roll tail active"] = true, ["roll tail inactive"] = true,
 }
 
+-- without Reverse the hold isn't flipped: the end past the tail is its bottom cap, and the art is
+-- upside down
+local pieces_up, blanks_up = {}, {}
+for k, v in pairs(pieces) do
+    if k:find("topcap") then blanks_up[k] = true
+    elseif v == "Hold Body" then pieces_up[k] = "Hold Body Up"
+    else pieces_up[k] = v end
+end
+for k in pairs(blanks) do
+    if k:find("bottomcap") then pieces_up[k] = "Hold Cap Up" else blanks_up[k] = true end
+end
+
 -- the settings Hashi left while Etterna was open, applied once as a notefield loads: speed,
 -- downscroll and size for every level of the player's options, the theme's places and sizes, the
 -- judgements. The theme saves them itself, and the version applied goes back in a file for Hashi
@@ -591,11 +762,13 @@ local function apply_pending(dir)
     if applied and applied:match("^%s*(.-)%s*$") == s.version then return end
 
     local ps = GAMESTATE:GetPlayerState()
+    local keymode = getCurrentKeyMode and getCurrentKeyMode()
+    local up = keymode and s.modes[keymode] and s.modes[keymode].up
     for _, level in ipairs(levels) do
         local po = ps:GetPlayerOptions(level)
         po:CMod(s.cmod)
         if s.noteskin then po:NoteSkin(s.noteskin) end
-        po:Reverse(1)
+        po:Reverse(up and 0 or 1)
         po:Mini(2 - s.receptor_size / 50)
     end
     if playerConfig then
@@ -634,11 +807,30 @@ end
 
 -- what the watcher runs between songs: Etterna's noteskin reload, as F2 does it, once Hashi has
 -- written new art, and any settings Hashi left
+-- songs Hashi made since Etterna started, loaded as Ctrl+Q at song select does. Save keeps which
+-- were, so a restart doesn't load them again
+local function new_songs(dir)
+    local want = lua.ReadFile(dir .. "Hashi songs.txt")
+    want = want and want:match("^%s*(.-)%s*$")
+    if not want or want == "" or want == HashiSongsSeen then return end
+    HashiSongsSeen = want
+    local done = lua.ReadFile("/Save/Hashi songs.txt")
+    if done and done:match("^%s*(.-)%s*$") == want then return end
+    SONGMAN:DifferentialReload()
+    local f = RageFileUtil.CreateRageFile()
+    if f:Open("/Save/Hashi songs.txt", 2) then
+        f:Write(want)
+        f:Close()
+    end
+    f:destroy()
+end
+
 HashiWatch = function()
     local top = SCREENMAN:GetTopScreen()
     if not top or top:GetName():find("Gameplay") then return end
     local dir = HashiFolder
     if not dir then return end
+    new_songs(dir)
     local art = lua.ReadFile(dir .. "Hashi art.txt")
     art = art and art:match("^%s*(.-)%s*$")
     -- once per new version, should the reload not take
@@ -677,7 +869,26 @@ local function stale()
     if art and art ~= version and art ~= HashiReloadedFor then return art end
 end
 
+-- the modifiers as the results screen lists them, for Hashi to send as a play starts: the
+-- notefield loads its noteskin as gameplay begins
+local options_at = -10
+local function options()
+    local now = GetTimeSinceStart()
+    if now - options_at < 2 then return end
+    options_at = now
+    local text = GAMESTATE:GetPlayerState():GetPlayerOptionsString("ModsLevel_Current")
+    local song = GAMESTATE:GetSongOptionsString()
+    if song and song ~= "" then text = (text ~= "" and text .. ", " or "") .. song end
+    local f = RageFileUtil.CreateRageFile()
+    if f:Open("/Save/Hashi options.txt", 2) then
+        f:Write(text)
+        f:Close()
+    end
+    f:destroy()
+end
+
 ret.Load = function()
+    pcall(options)
     local ok, art = pcall(stale)
     if ok and art then
         HashiReloadedFor = art
@@ -697,21 +908,22 @@ ret.Load = function()
         if not ok then Trace("Hashi: " .. tostring(err)) end
     end
     if id and columns[id] then
-        if element == "receptor" then return receptor(id) end
-        if element == "explosion" then return explosion(id) end
-        local piece = pieces[element]
+        local up = upscroll()
+        if element == "receptor" then return receptor(id, up) end
+        if element == "explosion" then return explosion(id, up) end
+        local piece = (up and pieces_up or pieces)[element]
         if piece then
             local file = path(id, piece)
             if file then
                 if Var "SpriteOnly" then
                     return Def.Sprite { Texture = file }
                 end
-                -- a note sits on the line with its bottom edge, as in osu!
-                return sprite(file, function(self) self:valign(1) end)
+                -- a note sits on the line with its bottom edge, as in osu!, and flips with the stage
+                return sprite(file, function(self) place(self:valign(1), 0, up) end)
             end
-            if piece == "Hold Cap" then return blank() end
+            if piece:find("Hold Cap") then return blank() end
         end
-        if blanks[element] then return blank() end
+        if (up and blanks_up or blanks)[element] then return blank() end
     end
     return common.Load()
 end
@@ -729,7 +941,55 @@ mod tests {
         let skin = std::env::var("HASHI_SKIN").unwrap();
         let etterna = std::env::var("HASHI_ETTERNA").unwrap();
         let name = std::env::var("HASHI_SKIN_NAME").unwrap_or_else(|_| "osu! skin".into());
-        let out = super::convert(std::path::Path::new(&skin), std::path::Path::new(&etterna), &name).unwrap();
+        let out = super::convert(std::path::Path::new(&skin), std::path::Path::new(&etterna), &name, &Default::default(), None).unwrap();
         println!("{} {:?}", out.dir.display(), out.judgements);
+    }
+
+    // edits made for Etterna go into its noteskin, and the osu! skin's folder stays as it was
+    #[test]
+    fn edits_go_into_the_noteskin_only() {
+        let root = std::env::temp_dir().join(format!("hashi-ett-edits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (skin, etterna) = (root.join("skin"), root.join("etterna"));
+        std::fs::create_dir_all(&skin).unwrap();
+        std::fs::create_dir_all(&etterna).unwrap();
+        std::fs::write(skin.join("skin.ini"), "[General]\nName: t\n\n[Mania]\nKeys: 4\nHitPosition: 400\n").unwrap();
+        let listing = || {
+            let mut l: Vec<_> = std::fs::read_dir(&skin).unwrap().flatten().map(|e| (e.file_name(), std::fs::read(e.path()).unwrap())).collect();
+            l.sort();
+            l
+        };
+        let before = listing();
+        let y = |edits: &std::collections::BTreeMap<usize, String>| super::convert(&skin, &etterna, "t", edits, None).unwrap().layouts.iter().find(|l| l.keys == 4).unwrap().notefield_y;
+        let plain = y(&Default::default());
+        let moved = y(&[(4, r#"{"hitPosition":300}"#.to_string())].into());
+        assert!((plain - moved).abs() > 1.0, "{plain} {moved}");
+        assert!(listing() == before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // the stage's sides go beside the stage from the last column, in osu!'s default art for a skin with none
+    #[test]
+    fn the_stage_keeps_its_sides() {
+        let root = std::env::temp_dir().join(format!("hashi-ett-sides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (skin, etterna) = (root.join("skin"), root.join("etterna"));
+        std::fs::create_dir_all(&skin).unwrap();
+        std::fs::create_dir_all(&etterna).unwrap();
+        std::fs::write(skin.join("skin.ini"), "[General]\nName: t\n\n[Mania]\nKeys: 4\n").unwrap();
+        let made = super::convert(&skin, &etterna, "t", &Default::default(), None).unwrap();
+        let lua = std::fs::read_to_string(made.dir.join("NoteSkin.lua")).unwrap();
+        let line = lua.lines().find(|l| l.starts_with("    [\"4K4\"] = { { piece = \"Stage Left\"")).unwrap_or_else(|| panic!("{lua}"));
+        assert!(line.contains("\"Stage Right\""), "{line}");
+        let files: Vec<String> = std::fs::read_dir(&made.dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(files.iter().any(|f| f.starts_with("4K4 Stage Left ")) && files.iter().any(|f| f.starts_with("4K4 Stage Right ")), "{files:?}");
+        if std::process::Command::new("luac").arg("-v").output().is_ok() {
+            let check = std::process::Command::new("luac").args(["-p", "-"]).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            use std::io::Write as _;
+            check.stdin.as_ref().unwrap().write_all(lua.as_bytes()).unwrap();
+            let out = check.wait_with_output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
