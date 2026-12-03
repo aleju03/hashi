@@ -27,6 +27,8 @@ function openCutter() {
   board = null;
   clearTimeout(boardTimer);
   const c = (cutter = {
+    // Etterna's chart: it has rates of its own and nothing for OD or HP, so only full LN and cuts
+    ett: etternaShown(snapshot.reader),
     map: null, notes: [], loading: true, error: null, busy: false, made: null, makeError: null,
     from: 0, to: 0, at: 0, end: 1, playing: false, loop: stored(CUT_LOOP, true), speed: stored(SKIN_SPEED, 24),
     volume: Number(stored(CUT_VOLUME, CUT_VOLUME_FIRST)),
@@ -103,7 +105,7 @@ function cutBusiest(notes, span) {
 async function cutLoadSkin(c) {
   let info = null;
   try {
-    info = await (await fetch(`${BRIDGE}/skin`)).json();
+    info = await (await fetch(`${BRIDGE}/skin?for=osu`)).json();
   } catch {}
   if (cutter !== c) return;
   try {
@@ -617,7 +619,7 @@ async function makeCut(c) {
   render();
 }
 
-const cutLazer = () => snapshot.reader.client === "lazer";
+const cutLazer = () => !cutter?.ett && snapshot.reader.client === "lazer";
 // lazer keeps a set's files by hash, so only a part, as a set of its own, can be made there
 const cutCanMake = (c) => !!c.map && (c.part ? cutCount(c) > 0 && c.to - c.from >= CUT_SHORTEST_MS : !cutLazer() && rateChanges(c));
 
@@ -683,7 +685,7 @@ function cutFacts(c) {
 const CUT_TABS = [["rate", "Rate"], ["stats", "OD / HP"], ["fln", "Full LN"], ["part", "Cut"]];
 
 // lazer's own mods change a map's rate, OD, HP and long notes, so there only a part is made here
-const cutTabs = () => CUT_TABS.filter(([t]) => !cutLazer() || t === "part");
+const cutTabs = () => CUT_TABS.filter(([t]) => (cutter?.ett ? ["fln", "part"].includes(t) : !cutLazer() || t === "part"));
 const cutTab = (c) => (cutTabs().some(([t]) => t === c.tab) ? c.tab : cutTabs()[0][0]);
 
 // the tabs beside the preview, a dot on each that changes something
@@ -730,6 +732,8 @@ function cutSettings(c, mark) {
 }
 
 function cutCaption(c) {
+  if (c.ett && c.part) return "A new song in Etterna's Hashi pack with only the notes between the two lines and the song cut to fit. Plays of it aren't sent to Mania Tracker.";
+  if (c.ett) return c.fln ? "A new song in Etterna's Hashi pack with every note held to the next." : "Turn on full LN, or cut out a part.";
   if (c.part) return `A new difficulty with only the notes between the two lines and the song cut to fit${c.rate === 1 ? "" : `, at ${rateText(c.rate)}x`}. It opens in osu!, and plays of it aren't sent to Mania Tracker.`;
   if (!rateChanges(c)) return "Change the rate, OD or HP, turn on full LN, or cut out a part.";
   return `A new difficulty in this set${c.rate === 1 ? ", with the map's own song" : ", with the song at this rate"}.`;
@@ -745,9 +749,15 @@ function cutterView() {
     c.hp = c.map.hp;
     c.changed();
   }
+  if (c.ett && c.map && (c.rate !== 1 || odChanged(c) || hpChanged(c))) {
+    c.rate = 1;
+    c.od = c.map.od;
+    c.hp = c.map.hp;
+    c.changed();
+  }
   const m = c.map;
-  const selected = snapshot.reader.map;
-  const other = m && selected && selected.md5 !== m.md5 && !c.own.includes(selected.md5);
+  const selected = c.ett ? etternaMap() : snapshot.reader.map;
+  const other = m && selected && (c.ett ? selected.chart !== m.etterna : selected.md5 !== m.md5 && !c.own.includes(selected.md5));
   cutReadouts(c);
   const mark = (label, which, text, key) => el("div", { class: "cut-mark" },
     el("span", { class: "cut-label" }, label),
@@ -761,7 +771,7 @@ function cutterView() {
   const busy = c.part ? "Cutting the song…" : c.rate === 1 ? "Making the map…" : up ? "Speeding up the song…" : "Slowing down the song…";
   return el("div", { class: "cutter" },
     el("div", { class: "head" },
-      el("p", { class: "say" }, cutLazer() ? "Cut a map" : "Change a map"),
+      el("p", { class: "say" }, c.ett ? "Change a chart" : cutLazer() ? "Cut a map" : "Change a map"),
       el("button", { class: "link back", onclick: closeCutter }, "Back to plays")),
     m && el("div", { class: "map" },
       el("span", { class: "title" }, m.title ?? "Unknown"),
@@ -770,7 +780,7 @@ function cutterView() {
         el("span", {}, diffName(m.keys, m.version)),
         el("span", {}, `${c.notes.length} notes`),
         el("span", {}, clock(c.last / 1000)))),
-    other && el("p", { class: "caption cut-other" }, "Another map is selected in osu!. ", el("button", { class: "link", onclick: openCutter }, "Change that one instead")),
+    other && el("p", { class: "caption cut-other" }, c.ett ? "Another chart is selected in Etterna. " : "Another map is selected in osu!. ", el("button", { class: "link", onclick: openCutter }, "Change that one instead")),
     c.loading && el("p", { class: "doing" }, el("i", { class: "spinner", style: `animation-delay: -${Date.now() % SPIN_MS}ms` }), "Reading the map"),
     c.error && el("p", { class: "status bad cut-error" }, c.error),
     m && [
@@ -811,8 +821,10 @@ function cutterView() {
         el("div", { class: "cut-name" },
           el("span", { class: "cut-label" }, "Name"),
           cutNameField(c),
-          el("button", { class: "primary cut-go", disabled: c.busy || !cutCanMake(c), onclick: () => makeCut(c) }, c.busy ? busy : c.part ? "Make it and open in osu!" : "Make it")),
+          el("button", { class: "primary cut-go", disabled: c.busy || !cutCanMake(c), onclick: () => makeCut(c) }, c.busy ? busy : c.part && !c.ett ? "Make it and open in osu!" : "Make it")),
         c.makeError && el("p", { class: "status bad" }, c.makeError),
-        c.made && el("p", { class: "status good" }, c.made.part ? `Sent to osu! as “${c.made.version}”.` : `Added to the set as “${c.made.version}”.`)),
+        c.made && el("p", { class: "status good" }, c.made.etterna
+          ? `Added to Etterna's Hashi pack as “${c.made.version}”.${c.made.etterna.loads ? "" : " If Etterna is open, press Ctrl+Q at song select to load it."}`
+          : c.made.part ? `Sent to osu! as “${c.made.version}”.` : `Added to the set as “${c.made.version}”.`)),
     ]);
 }

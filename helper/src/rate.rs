@@ -104,6 +104,10 @@ pub(crate) async fn make(md5: &str, c: Changes, name: Option<String>) -> (u16, V
     }
     let Some(rate) = checked(c.rate) else { return (400, json!({ "error": RANGE_ERROR })) };
     let c = Changes { rate, ..c };
+    // Etterna has rates of its own, and nothing for OD or HP
+    if src.etterna.is_some() && (rate != 1.0 || c.od.is_some() || c.hp.is_some()) {
+        return (400, json!({ "error": "Only full LN and cuts are made for Etterna." }));
+    }
     if rate == 1.0 && c.full_ln.is_none() && c.od.is_none() && c.hp.is_none() {
         return (400, json!({ "error": "Change the rate, OD or HP, or turn on full LN." }));
     }
@@ -115,6 +119,27 @@ pub(crate) async fn make(md5: &str, c: Changes, name: Option<String>) -> (u16, V
     let src2 = src.clone();
     let made = tokio::task::spawn_blocking(move || render(&text, &src2, &c, name.as_deref())).await.unwrap_or_else(|_| Err("Couldn't make the map.".into()));
     match made {
+        Ok((version, file, md5)) if src.etterna.is_some() => {
+            let src2 = src.clone();
+            let added = tokio::task::spawn_blocking(move || {
+                let osu = std::fs::read_to_string(&file).map_err(|e| format!("Couldn't make the song ({e})."))?;
+                let _ = std::fs::remove_file(&file);
+                let origin = src2.etterna.as_ref().ok_or("Not an Etterna chart.")?;
+                crate::etterna::songs::add(origin, &osu, 0.0, crate::etterna::songs::Audio::File(&src2.audio), crate::cut::background(&src2), false)
+            })
+            .await
+            .unwrap_or_else(|_| Err("Couldn't make the song.".into()));
+            match added {
+                Ok(dir) => {
+                    log!("rate {version} made for Etterna");
+                    (200, json!({ "version": version, "file": dir.to_string_lossy(), "md5": md5, "etterna": crate::cut::etterna_loads() }))
+                }
+                Err(e) => {
+                    log!("rate: {e}");
+                    (422, json!({ "error": e }))
+                }
+            }
+        }
         Ok((version, file, md5)) => {
             log!("rate {version} made");
             (200, json!({ "version": version, "file": file, "md5": md5 }))
@@ -675,7 +700,7 @@ mod tests {
         let mut wav = Vec::new();
         write_audio(&pcm, 1.0, true, &mut wav).unwrap();
         std::fs::write(&audio, wav).unwrap();
-        let src = Source { md5: String::new(), chart, audio, background: None, lazer: false };
+        let src = Source { md5: String::new(), chart, audio, background: None, lazer: false, etterna: None };
 
         let (version, file, _) = render(MAP, &src, &at(1.5, false), None).unwrap();
         assert_eq!(version, "Insane 1.5x NC");
@@ -702,7 +727,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let chart = dir.join("map.osu");
         std::fs::write(&chart, MAP).unwrap();
-        let src = Source { md5: String::new(), chart, audio: dir.join("song.mp3"), background: None, lazer: false };
+        let src = Source { md5: String::new(), chart, audio: dir.join("song.mp3"), background: None, lazer: false, etterna: None };
         let c = Changes { rate: 1.0, keep_pitch: true, full_ln: Some(Gap::Snap(4.0)), od: Some(9.5), hp: None };
         let (version, file, _) = render(MAP, &src, &c, None).unwrap();
         assert_eq!(version, "Insane FLN OD9.5");
@@ -769,7 +794,7 @@ mod tests {
         let keep = std::env::var("HASHI_PITCH").map_or(true, |v| v == "keep");
         let text = std::fs::read_to_string(&osu).unwrap();
         let audio = osu.parent().unwrap().join(general_value(&text, "AudioFilename").unwrap());
-        let src = Source { md5: String::new(), chart: osu.clone(), audio, background: None, lazer: false };
+        let src = Source { md5: String::new(), chart: osu.clone(), audio, background: None, lazer: false, etterna: None };
         let started = std::time::Instant::now();
         let full_ln = std::env::var("HASHI_FLN").ok().and_then(|g| Gap::parse(&g));
         let (version, file, _) = render(&text, &src, &Changes { full_ln, ..at(rate, keep) }, None).unwrap();

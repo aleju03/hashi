@@ -24,6 +24,8 @@ pub(crate) struct Source {
     pub audio: PathBuf,
     pub background: Option<PathBuf>,
     pub lazer: bool,
+    // an Etterna chart, as the .osu it's converted to: what's made goes to Etterna, on the chart's own timing
+    pub etterna: Option<crate::etterna::songs::Origin>,
 }
 
 // by md5, so the map cut is the one the page shows even after another is selected
@@ -63,10 +65,43 @@ pub(crate) struct Selected {
     pub md5: String,
     pub text: String,
     pub chart: crate::beatmap::Chart,
+    // the Etterna chart's key
+    pub etterna: Option<String>,
 }
 
-// the map selected in osu!, remembered by md5 for make and rate::make
+// the chart selected in Etterna, as the .osu it's sent as, kept where make can read it again
+async fn load_etterna(b: &Arc<Bridge>) -> Result<Selected, (u16, Value)> {
+    let (chart, key) = {
+        let s = b.st();
+        (s.reader.ett_chart.clone(), s.reader.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str).map(String::from))
+    };
+    let Some(key) = key else { return Err((404, json!({ "error": "Pick a chart in Etterna first." }))) };
+    let Some(c) = chart.filter(|c| c.key == key) else { return Err((409, json!({ "error": "Still reading this chart. Try again in a moment." }))) };
+    let parsed = match crate::beatmap::parse_chart(&c.osu) {
+        Ok(p) if !p.notes.is_empty() => p,
+        _ => return Err((422, json!({ "error": "This chart has no notes." }))),
+    };
+    let Some(audio) = c.music.clone() else { return Err((404, json!({ "error": "Couldn't find this chart's song." }))) };
+    let dir = b.env.data_dir.join("etterna charts");
+    let file = dir.join(format!("{}.osu", c.md5));
+    if let Err(e) = crate::create_private_dir(&dir).await {
+        return Err((500, json!({ "error": e.to_string() })));
+    }
+    if let Err(e) = tokio::fs::write(&file, &c.osu).await {
+        return Err((500, json!({ "error": e.to_string() })));
+    }
+    let path = c.path.clone();
+    let background = tokio::task::spawn_blocking(move || crate::etterna::background(&path)).await.ok().flatten();
+    let origin = crate::etterna::songs::Origin { chart: c.path.clone(), keys: c.keys, difficulty: c.difficulty, meter: c.meter };
+    remember(Source { md5: c.md5.clone(), chart: file, audio, background, lazer: false, etterna: Some(origin) });
+    Ok(Selected { md5: c.md5.clone(), text: c.osu.clone(), chart: parsed, etterna: Some(key) })
+}
+
+// the map selected in osu!, or the chart in Etterna while it's the game, remembered by md5 for make and rate::make
 pub(crate) async fn load_selected(b: &Arc<Bridge>) -> Result<Selected, (u16, Value)> {
+    if crate::game::etterna_active(&b.st()) {
+        return load_etterna(b).await;
+    }
     let Some(chart) = crate::skin::selected_chart(b) else { return Err((404, json!({ "error": "Select a map in osu! first." }))) };
     let lazer = b.st().reader.client.as_deref() == Some("lazer");
     let Ok(bytes) = crate::read_capped(&chart, crate::MAX_CHART_BYTES).await else { return Err((404, json!({ "error": "Couldn't read the map." }))) };
@@ -79,8 +114,8 @@ pub(crate) async fn load_selected(b: &Arc<Bridge>) -> Result<Selected, (u16, Val
     let md5 = crate::replays::md5_hex(&bytes);
     let Some(audio) = crate::practice::selected_audio(b, &md5) else { return Err((404, json!({ "error": "Couldn't find this map's song." }))) };
     let background = selected_background(b);
-    remember(Source { md5: md5.clone(), chart, audio, background, lazer });
-    Ok(Selected { md5, text, chart: parsed })
+    remember(Source { md5: md5.clone(), chart, audio, background, lazer, etterna: None });
+    Ok(Selected { md5, text, chart: parsed, etterna: None })
 }
 
 pub(crate) async fn map(b: &Arc<Bridge>) -> (u16, Value) {
@@ -108,6 +143,7 @@ pub(crate) async fn map(b: &Arc<Bridge>) -> (u16, Value) {
             "title": meta("Title"),
             "version": meta("Version"),
             "notes": notes,
+            "etterna": s.etterna,
         }),
     )
 }
@@ -168,6 +204,22 @@ pub(crate) async fn make(b: &Arc<Bridge>, md5: &str, from: f64, to: f64, name: O
     let name = name.map(|n| clean_name(&n)).filter(|n| !n.is_empty());
     let made = tokio::task::spawn_blocking(move || render(&text, &src2, from, to, name.as_deref(), &c, &out_dir)).await.unwrap_or_else(|_| Err("Couldn't make the map.".into()));
     match made {
+        Ok(m) if src.etterna.is_some() => {
+            let file = PathBuf::from(&m.file);
+            let (src2, shift) = (src.clone(), m.shift);
+            let added = tokio::task::spawn_blocking(move || to_etterna(&src2, &file, shift)).await.unwrap_or_else(|_| Err("Couldn't make the song.".into()));
+            let _ = std::fs::remove_file(&m.file);
+            match added {
+                Ok(dir) => {
+                    log!("cut {} made for Etterna, {} notes", m.version, m.notes);
+                    (200, json!({ "version": m.version, "file": dir.to_string_lossy(), "notes": m.notes, "md5": m.md5, "etterna": etterna_loads() }))
+                }
+                Err(e) => {
+                    log!("cut: {e}");
+                    (422, json!({ "error": e }))
+                }
+            }
+        }
         Ok(m) => {
             log!("cut {} made, {} notes", m.version, m.notes);
             remember_cut(b, &m.md5).await;
@@ -179,6 +231,34 @@ pub(crate) async fn make(b: &Arc<Bridge>, md5: &str, from: f64, to: f64, name: O
             (422, json!({ "error": e }))
         }
     }
+}
+
+// a cut made as an .osz, as an Etterna song: its .osu, the song cut to fit and the background
+fn to_etterna(src: &Source, osz: &Path, shift: f64) -> Result<PathBuf, String> {
+    let origin = src.etterna.as_ref().ok_or("Not an Etterna chart.")?;
+    use std::io::Read as _;
+    let bad = |e: &dyn std::fmt::Display| format!("Couldn't make the song ({e}).");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(osz).map_err(|e| bad(&e))?).map_err(|e| bad(&e))?;
+    let (mut osu, mut audio, mut bg) = (String::new(), vec![], None);
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| bad(&e))?;
+        let name = f.name().to_string();
+        let mut bytes = vec![];
+        f.read_to_end(&mut bytes).map_err(|e| bad(&e))?;
+        if name.ends_with(".osu") {
+            osu = String::from_utf8_lossy(&bytes).into_owned();
+        } else if name == AUDIO_FILE {
+            audio = bytes;
+        } else if name.starts_with("bg.") {
+            bg = Some((name, bytes));
+        }
+    }
+    crate::etterna::songs::add(origin, &osu, shift, crate::etterna::songs::Audio::Bytes(AUDIO_FILE, &audio), bg, true)
+}
+
+// whether a running Etterna shows a new song by itself, or needs Ctrl+Q at song select
+pub(crate) fn etterna_loads() -> Value {
+    json!({ "loads": crate::etterna::locate().is_some_and(|r| crate::etterna::songs::loads_new(&r)) })
 }
 
 // plays of a cut stay in Hashi, a named one can't be told apart by its version
@@ -208,6 +288,8 @@ pub(crate) fn clean_name(name: &str) -> String {
 }
 
 struct Made {
+    // how much later the map's time is in the cut, at 1x
+    shift: f64,
     md5: String,
     version: String,
     file: String,
@@ -441,7 +523,7 @@ fn render(text: &str, src: &Source, from: f64, to: f64, name: Option<&str>, c: &
     let named: Vec<String> = kept.iter().filter_map(|o| o.sample_file()).collect();
     add_samples(&mut zip, src, &named, AUDIO_FILE).map_err(|e| bad(&e))?;
     zip.finish().map_err(|e| bad(&e))?;
-    Ok(Made { md5, version, file: file.to_string_lossy().into_owned(), notes: kept.len() })
+    Ok(Made { shift: START_SILENCE_MS - seg_a, md5, version, file: file.to_string_lossy().into_owned(), notes: kept.len() })
 }
 
 // by its bytes, lazer's files have no extension
@@ -549,7 +631,7 @@ mod tests {
         let mut wav = crate::practice::wav_header(44100, 1, frames);
         wav.resize(wav.len() + frames * 2, 0);
         std::fs::write(&audio, wav).unwrap();
-        let src = Source { md5: String::new(), chart, audio, background: None, lazer: false };
+        let src = Source { md5: String::new(), chart, audio, background: None, lazer: false, etterna: None };
         let c = crate::rate::Changes { rate: 1.0, keep_pitch: true, full_ln: Some(crate::rate::Gap::Snap(4.0)), od: Some(9.0), hp: None };
         let made = render(map, &src, 2000.0, 3000.0, None, &c, &dir).unwrap();
         assert_eq!(made.version, "Hard cut 0:02-0:02 FLN OD9");
@@ -585,7 +667,7 @@ mod tests {
         let text = std::fs::read_to_string(&osu).unwrap();
         let dir = osu.parent().unwrap();
         let audio = dir.join(general_value(&text, "AudioFilename").unwrap());
-        let src = Source { md5: String::new(), chart: osu.clone(), audio, background: None, lazer: false };
+        let src = Source { md5: String::new(), chart: osu.clone(), audio, background: None, lazer: false, etterna: None };
         let out = std::env::temp_dir().join("hashi-cut-test");
         std::fs::create_dir_all(&out).unwrap();
         let speed: f64 = std::env::var("HASHI_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
