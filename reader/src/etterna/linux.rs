@@ -11,6 +11,12 @@ pub struct Process {
     pub layout: &'static Layout,
 }
 
+impl Process {
+    pub fn alive(&self) -> bool {
+        Path::new(&format!("/proc/{}", self.pid)).exists()
+    }
+}
+
 impl Memory for Process {
     fn read(&self, addr: u64, buf: &mut [u8]) -> Option<()> {
         if buf.is_empty() {

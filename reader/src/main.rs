@@ -110,7 +110,7 @@ impl EttEvents {
 
 // Etterna beside osu!: what it shows, or { unread } when it's open but can't be read, "access" or a
 // "version" with no layout here
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) {
     use osu_reader::etterna::{attach, AttachError, Reader};
     let set = move |v: Option<Value>| *out.lock().unwrap_or_else(|e| e.into_inner()) = v;
@@ -136,7 +136,7 @@ fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) 
         };
         let reader = Reader { mem: &process, base: process.base, layout: process.layout };
         let (mut playing, mut judged, mut inputs, mut notes_read) = (false, 0u64, 0u64, false);
-        while Path::new(&format!("/proc/{}", process.pid)).exists() {
+        while process.alive() {
             if let Some(mut s) = reader.snapshot() {
                 let now_playing = s.screen.contains("Gameplay");
                 // the song select's preview would make every line a new one
@@ -170,6 +170,7 @@ fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) 
                 let mut v = serde_json::to_value(&s).ok();
                 if let Some(v) = v.as_mut() {
                     v["version"] = json!(process.layout.version);
+                    v["exe"] = json!(process.exe);
                 }
                 set(v);
             }
@@ -179,7 +180,7 @@ fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) 
     });
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn watch_etterna(_: Arc<Mutex<Option<Value>>>, _: Arc<Mutex<EttEvents>>) {}
 
 // what the reader leaves out that Hashi reads: the map's mode and key count, accuracy, whether the

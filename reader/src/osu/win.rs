@@ -712,6 +712,11 @@ mod win32 {
 
     /// Toolhelp32 进程枚举 → `(pid, exe 文件名)`。
     pub fn list_osu_processes() -> Result<Vec<(u32, String)>, Reason> {
+        list_processes(is_osu_exe_name)
+    }
+
+    /// every process whose executable's name `keep` takes, as (pid, name)
+    pub fn list_processes(keep: impl Fn(&str) -> bool) -> Result<Vec<(u32, String)>, Reason> {
         let snap = OwnedHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
         if !snap.is_valid() {
             return Err(Reason::from_win32_error(unsafe { GetLastError() }));
@@ -722,7 +727,7 @@ mod win32 {
         let mut more = unsafe { Process32FirstW(snap.raw(), &mut entry) } != 0;
         while more {
             let name = wide_to_string(&entry.szExeFile);
-            if is_osu_exe_name(&name) {
+            if keep(&name) {
                 out.push((entry.th32ProcessID, name));
             }
             entry.dwSize = std::mem::size_of::<ProcessEntry32W>() as u32;

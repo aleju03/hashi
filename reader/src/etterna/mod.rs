@@ -5,10 +5,15 @@
 mod layout;
 #[cfg(target_os = "linux")]
 mod linux;
+mod pe;
+#[cfg(windows)]
+mod windows;
 
 pub use layout::{Layout, BUILDS};
 #[cfg(target_os = "linux")]
 pub use linux::{attach, AttachError, Process};
+#[cfg(windows)]
+pub use windows::{attach, AttachError, Process};
 
 use serde::Serialize;
 
@@ -52,6 +57,20 @@ pub trait Memory {
         if len > MAX_STRING {
             return None;
         }
+        let mut buf = vec![0u8; len as usize];
+        self.read(data, &mut buf)?;
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    // Microsoft's std::string: { union { buf[16]; char* data }; size_t len; size_t cap }, the text
+    // in place while it fits the buffer
+    fn string_msvc(&self, addr: u64) -> Option<String> {
+        let len = self.u64(addr + 16)?;
+        let cap = self.u64(addr + 24)?;
+        if len > MAX_STRING || len > cap {
+            return None;
+        }
+        let data = if cap < 16 { addr } else { self.u64(addr)? };
         let mut buf = vec![0u8; len as usize];
         self.read(data, &mut buf)?;
         Some(String::from_utf8_lossy(&buf).into_owned())
@@ -175,6 +194,14 @@ pub struct Reader<'a, M: Memory> {
 }
 
 impl<M: Memory> Reader<'_, M> {
+    fn text(&self, addr: u64) -> Option<String> {
+        if self.layout.msvc {
+            self.mem.string_msvc(addr)
+        } else {
+            self.mem.string(addr)
+        }
+    }
+
     fn global(&self, rva: u64) -> Option<u64> {
         self.mem.u64(self.base + rva).filter(|&p| p != 0)
     }
@@ -209,17 +236,17 @@ impl<M: Memory> Reader<'_, M> {
         let l = self.layout;
         let (begin, len) = self.mem.vec_span(self.base + l.screen_stack, l.loaded_screen_size)?;
         let top = self.mem.u64(begin + (len.checked_sub(1)?) * l.loaded_screen_size)?;
-        self.mem.string(top + l.actor_name)
+        self.text(top + l.actor_name)
     }
 
     fn song(&self, song: u64) -> Option<Song> {
         let l = self.layout;
         Some(Song {
-            dir: self.mem.string(song + l.song_dir)?,
-            file: self.mem.string(song + l.song_file)?,
-            pack: self.mem.string(song + l.song_group)?,
-            title: self.mem.string(song + l.song_title)?,
-            artist: self.mem.string(song + l.song_artist)?,
+            dir: self.text(song + l.song_dir)?,
+            file: self.text(song + l.song_file)?,
+            pack: self.text(song + l.song_group)?,
+            title: self.text(song + l.song_title)?,
+            artist: self.text(song + l.song_artist)?,
         })
     }
 
@@ -227,7 +254,7 @@ impl<M: Memory> Reader<'_, M> {
         let l = self.layout;
         let steps_type = self.mem.u32(steps + l.steps_type)?;
         Some(Chart {
-            key: self.mem.string(steps + l.steps_chartkey)?,
+            key: self.text(steps + l.steps_chartkey)?,
             steps_type,
             keys: keys_of(steps_type),
             difficulty: self.mem.u32(steps + l.steps_difficulty)?,
@@ -305,7 +332,7 @@ impl<M: Memory> Reader<'_, M> {
         let l = self.layout;
         let (begin, len) = self.mem.vec_span(self.base + l.screen_stack, l.loaded_screen_size)?;
         let screen = self.mem.u64(begin + (len.checked_sub(1)?) * l.loaded_screen_size)?;
-        if !self.mem.string(screen + l.actor_name)?.contains("Gameplay") {
+        if !self.text(screen + l.actor_name)?.contains("Gameplay") {
             return None;
         }
         let (infos, n) = self.mem.vec_span(screen + l.sg_player_info, l.player_info_size)?;
@@ -314,23 +341,31 @@ impl<M: Memory> Reader<'_, M> {
             return None;
         }
         let notes = self.mem.u64(player + l.player_note_data).filter(|&p| p != 0)?;
-        // libstdc++'s std::map is 48 bytes: the root at 16, the count at 40. A node is
-        // { colour, parent, left, right } then the int key and the TapNote at 36
-        let (tracks, count) = self.mem.vec_span(notes, 48)?;
+        // a std::map per track. libstdc++'s is 48 bytes, the root at 16 and the count at 40; a node is
+        // { colour, parent, left, right } then the int key, the TapNote at 36, and no child is 0.
+        // Microsoft's is { head, count }, the root the head's parent; a node is { left, parent, right,
+        // colour, is_nil } then the key at 28 and the TapNote at 32, and no child is the head
+        let (map_size, left, right, key) = if l.msvc { (16, 0, 16, 28) } else { (48, 16, 24, 32) };
+        let (tracks, count) = self.mem.vec_span(notes, map_size)?;
         if count == 0 || count > 32 {
             return None;
         }
         let mut out = vec![];
         for t in 0..count {
-            let map = tracks + t * 48;
-            let size = self.mem.u64(map + 40)?;
+            let map = tracks + t * map_size;
+            let (head, size, root) = if l.msvc {
+                let head = self.mem.u64(map)?;
+                (head, self.mem.u64(map + 8)?, self.mem.u64(head + 8)?)
+            } else {
+                (0, self.mem.u64(map + 40)?, self.mem.u64(map + 16)?)
+            };
             if size > 1 << 20 {
                 return None;
             }
             let mut track = Vec::with_capacity(size as usize);
-            let mut stack = vec![self.mem.u64(map + 16)?];
+            let mut stack = vec![root];
             while let Some(node) = stack.pop() {
-                if node == 0 {
+                if node == 0 || node == head {
                     continue;
                 }
                 if track.len() as u64 >= size {
@@ -340,9 +375,9 @@ impl<M: Memory> Reader<'_, M> {
                 self.mem.read(node, &mut b)?;
                 let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default());
                 let int = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default());
-                stack.push(word(16));
-                stack.push(word(24));
-                track.push((int(32), int(36) as u32, int(36 + l.tap_note_duration as usize)));
+                stack.push(word(left));
+                stack.push(word(right));
+                track.push((int(key), int(key + 4) as u32, int(key + 4 + l.tap_note_duration as usize)));
             }
             if track.len() as u64 != size {
                 return None;
@@ -389,5 +424,49 @@ impl<M: Memory> Reader<'_, M> {
             })
             .collect();
         Some((n, out))
+    }
+}
+
+#[cfg(test)]
+mod remote {
+    // reads an Etterna that another program has the memory of, one read per request over a local
+    // socket: { addr u64, len u64 } back as 1 and the bytes, or 0. For checking a build's layout
+    // from a machine that isn't running it natively (Windows Etterna under Wine, say)
+    use super::*;
+    use std::io::{Read, Write};
+
+    struct Remote(std::cell::RefCell<std::net::TcpStream>);
+
+    impl Memory for Remote {
+        fn read(&self, addr: u64, buf: &mut [u8]) -> Option<()> {
+            let mut s = self.0.borrow_mut();
+            let mut req = addr.to_le_bytes().to_vec();
+            req.extend_from_slice(&(buf.len() as u64).to_le_bytes());
+            s.write_all(&req).ok()?;
+            let mut ok = [0u8];
+            s.read_exact(&mut ok).ok()?;
+            if ok[0] != 1 {
+                return None;
+            }
+            s.read_exact(buf).ok()
+        }
+    }
+
+    // HASHI_ETTERNA_AT: the socket's address, HASHI_ETTERNA_BASE: where the executable sits (hex),
+    // HASHI_ETTERNA_BUILD: the layout's version
+    #[test]
+    #[ignore]
+    fn reads_a_remote_etterna() {
+        let at = std::env::var("HASHI_ETTERNA_AT").unwrap();
+        let base = u64::from_str_radix(std::env::var("HASHI_ETTERNA_BASE").unwrap().trim_start_matches("0x"), 16).unwrap();
+        let build = std::env::var("HASHI_ETTERNA_BUILD").unwrap();
+        let layout = BUILDS.iter().find(|b| b.version == build).unwrap();
+        let mem = Remote(std::cell::RefCell::new(std::net::TcpStream::connect(at).unwrap()));
+        let r = Reader { mem: &mem, base, layout };
+        println!("{:#?}", r.snapshot());
+        let notes = r.played_notes();
+        println!("played: {:?}", notes.as_ref().map(|t| t.iter().map(|n| (n.len(), n.first().copied(), n.iter().filter(|x| x.1 == 2).count())).collect::<Vec<_>>()));
+        println!("judged: {:?}", r.judged_since(0).map(|(n, l)| (n, l.into_iter().take(3).collect::<Vec<_>>())));
+        println!("inputs: {:?}", r.inputs_since(0).map(|(n, l)| (n, l.into_iter().take(3).collect::<Vec<_>>())));
     }
 }

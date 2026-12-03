@@ -1,9 +1,14 @@
 // where things sit in one Etterna build. globals are offsets from where the executable is mapped,
-// fields offsets inside their struct, all read with gdb from the build's DWARF
+// fields offsets inside their struct. Linux's are read with gdb from the build's DWARF. Windows ships
+// no symbols: its globals were found in a running copy, and its fields are Linux's, moved where
+// Microsoft's standard library makes a container a different size
 
 pub struct Layout {
     pub version: &'static str,
+    // Linux: the ELF build id. Windows: the PDB's GUID and age
     pub build_id: &'static str,
+    // Microsoft's std::string and std::map, not libstdc++'s
+    pub msvc: bool,
 
     pub gamestate: u64,
     pub statsman: u64,
@@ -73,6 +78,7 @@ pub struct Layout {
 pub static BUILDS: &[Layout] = &[Layout {
     version: "0.75.1 linux",
     build_id: "37cdbb702600eec5b50a5534c7da05ec152f4550",
+    msvc: false,
 
     gamestate: 0x14f0cb8,
     statsman: 0x14f3780,
@@ -132,5 +138,71 @@ pub static BUILDS: &[Layout] = &[Layout {
     pi_player: 808,
     player_loaded: 1048,
     player_note_data: 1144,
+    tap_note_duration: 28,
+},
+Layout {
+    version: "0.75.1 windows",
+    build_id: "cb66cdada7c94b67884f239cccdf0b532",
+    msvc: true,
+
+    gamestate: 0x271a860,
+    statsman: 0x271dcf0,
+    screen_stack: 0x271d558,
+    loaded_screen_size: 48,
+    actor_name: 88,
+
+    gs_cur_song: 416,
+    gs_cur_steps: 440,
+    gs_position: 456,
+    gs_song_options: 528,
+    gs_player_state: 640,
+    gs_paused: 1012,
+    position_music_seconds: 0,
+    song_options_rate: 4,
+    song_options_size: 24,
+
+    song_dir: 0,
+    song_file: 96,
+    song_group: 128,
+    song_title: 168,
+    song_artist: 232,
+
+    steps_diff_by_rate: 424,
+    steps_first_second: 472,
+    steps_last_second: 476,
+    steps_type: 480,
+    steps_chartkey: 560,
+    steps_difficulty: 784,
+    steps_meter: 788,
+
+    stats_cur_stage: 0,
+    stage_player: 64,
+    pss_failed: 84,
+    pss_cur_wife: 108,
+    pss_max_wife: 112,
+    pss_offsets: 168,
+    pss_rows: 192,
+    pss_tracks: 240,
+    pss_input_data: 264,
+    pss_tap_note_scores: 312,
+    pss_hold_note_scores: 356,
+    pss_cur_combo: 372,
+    pss_max_combo: 376,
+    input_event_size: 44,
+
+    ps_player_options: 64,
+    ps_health_state: 1964,
+    ps_num_cols: 2028,
+    po_time_spacing: 20,
+    po_max_scroll_bpm: 28,
+    po_scroll_speed: 36,
+    po_scroll_bpm: 44,
+
+    // PlayerInfo's NoteData holds two std::sets, 48 bytes each in libstdc++ and 16 here
+    sg_player_info: 18320,
+    player_info_size: 760,
+    pi_player: 744,
+    player_loaded: 1016,
+    player_note_data: 1112,
     tap_note_duration: 28,
 }];
