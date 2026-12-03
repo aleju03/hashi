@@ -109,9 +109,14 @@ fn on_line(b: &Arc<Bridge>, exe: &Path, msg: Value) -> bool {
         crate::live::on_keys(b, keys);
         return false;
     }
-    let denied = msg.get("reason").and_then(Value::as_str) == Some("access-denied");
+    if let Some(ev) = msg.get("etterna_events") {
+        game::on_etterna_events(b, ev);
+        return false;
+    }
+    let denied = msg.get("reason").and_then(Value::as_str) == Some("access-denied") || msg.pointer("/etterna/unread").and_then(Value::as_str) == Some("access");
     let blocked = (denied && cfg!(target_os = "linux")).then(|| format!("sudo setcap cap_sys_ptrace=eip {}", shell_quote(&exe.display().to_string())));
     game::set_blocked(b, blocked);
+    game::on_etterna(b, msg.get("etterna"));
     match msg.get("frame").filter(|f| f.is_object()) {
         Some(frame) => game::on_frame(b, frame.clone()),
         None => game::osu_gone(b),

@@ -63,6 +63,20 @@ pub(crate) struct ReaderState {
     // its background, for the overlay
     pub map_cover: Option<Cover>,
     pub blocked: Option<String>,
+    // what a running Etterna shows, as the reader read it
+    pub etterna: Option<Value>,
+    // when the Etterna song being played started
+    etterna_since: Option<i64>,
+    // its taps so far by column, and those as the overlay shows them
+    ett_lanes: Option<EttLanes>,
+    ett_live: Option<Value>,
+    // the chart selected in Etterna as an .osu, once it's converted, and the key it's being converted for
+    pub ett_chart: Option<Arc<EttChart>>,
+    ett_chart_for: Option<String>,
+    // the chart as this play has it, modifiers applied: its .osu and md5, for the chart key it's of
+    pub ett_played: Option<Arc<EttPlayed>>,
+    // when the reader last read Etterna
+    pub ett_read_at: i64,
     // the play's accuracy so far by column, finger and hand
     live: Option<Value>,
     live_sent_at: i64,
@@ -109,6 +123,14 @@ impl ReaderState {
             map: None,
             map_cover: None,
             blocked: None,
+            etterna: None,
+            etterna_since: None,
+            ett_lanes: None,
+            ett_live: None,
+            ett_chart: None,
+            ett_chart_for: None,
+            ett_played: None,
+            ett_read_at: 0,
             live: None,
             live_sent_at: 0,
             lazer_files_dir,
@@ -143,7 +165,18 @@ impl ReaderState {
             "map": self.map,
             "blocked": self.blocked.as_ref().map(|fix| json!({ "fix": fix })),
             "live": self.live,
+            "etterna": self.etterna.as_ref().map(|e| {
+                let mut v = etterna_public(e);
+                if v["screen"] == "play" {
+                    v["live"] = json!(self.ett_live);
+                }
+                v
+            }),
         })
+    }
+
+    pub fn etterna_live(&self) -> Option<Value> {
+        self.ett_live.clone()
     }
 
     fn gone(&mut self) {
@@ -154,6 +187,272 @@ impl ReaderState {
         self.map = None;
         self.map_cover = None;
         self.live = None;
+    }
+}
+
+// what the window shows of Etterna: the screen, and the song on it
+fn etterna_public(e: &Value) -> Value {
+    if let Some(why) = e.get("unread") {
+        return json!({ "unread": why });
+    }
+    let name = e.get("screen").and_then(Value::as_str).unwrap_or("");
+    let screen = match name {
+        "ScreenSelectMusic" | "ScreenNetSelectMusic" => "select",
+        "ScreenStageInformation" => "loading",
+        _ if name.contains("Gameplay") => "play",
+        _ if name.contains("Evaluation") => "results",
+        _ => "menu",
+    };
+    json!({
+        "screen": screen,
+        "title": e.pointer("/song/title"),
+        "artist": e.pointer("/song/artist"),
+        "chart": e.pointer("/chart/key"),
+        "keys": e.pointer("/chart/keys"),
+        "difficulty": etterna_difficulty(e),
+        "rate": etterna_rate(e),
+    })
+}
+
+// an Etterna play's taps by column
+struct EttLanes {
+    scale: f64,
+    columns: Vec<EttLane>,
+}
+
+#[derive(Clone, Default)]
+struct EttLane {
+    points: f64,
+    taps: u32,
+    // W1..W5, Miss
+    counts: [u32; 6],
+}
+
+// a tap's judgement at a judge's scale, 0 for W1 to 5 for a miss
+fn ett_judgement(offset_ms: Option<f64>, scale: f64) -> usize {
+    let Some(ms) = offset_ms.map(f64::abs) else { return 5 };
+    [22.5, 45.0, 90.0, 135.0].iter().position(|w| ms <= w * scale).unwrap_or(4)
+}
+
+pub(crate) struct EttChart {
+    pub key: String,
+    // the chart's rows to its times, for Etterna's judgements on the .osu's timeline
+    pub clock: Option<Arc<crate::etterna::chart::RowClock>>,
+    pub path: PathBuf,
+    pub keys: usize,
+    pub difficulty: &'static str,
+    pub meter: i64,
+    pub md5: String,
+    pub osu: String,
+    pub music: Option<PathBuf>,
+    pub creator: Option<String>,
+    pub version: Option<String>,
+}
+
+// Etterna is the game being played, or osu! isn't open: the page's etternaShown
+pub(crate) struct EttPlayed {
+    pub key: String,
+    pub md5: String,
+    pub osu: String,
+}
+
+// the notes the reader read as the play loaded, as an .osu on the chart's timing
+fn played(chart: &EttChart, notes: &Value) -> Option<EttPlayed> {
+    let tracks: Vec<Vec<(i64, u32, i64)>> = notes.as_array()?.iter().map(|t| {
+        t.as_array().into_iter().flatten().filter_map(|n| Some((n.get(0)?.as_i64()?, n.get(1)?.as_u64()? as u32, n.get(2)?.as_i64()?))).collect()
+    }).collect();
+    let text = String::from_utf8_lossy(&crate::read_capped_sync(&chart.path, crate::MAX_CHART_BYTES).ok()?).into_owned();
+    let extension = chart.path.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let want = crate::etterna::chart::Wanted { keys: chart.keys, difficulty: chart.difficulty, meter: chart.meter };
+    let osu = crate::etterna::chart::played_osu(&text, &extension, &want, &tracks)?;
+    Some(EttPlayed { key: chart.key.clone(), md5: crate::replays::md5_hex(osu.as_bytes()), osu })
+}
+
+pub(crate) fn etterna_active(s: &crate::State) -> bool {
+    let Some(e) = s.reader.etterna.as_ref().filter(|e| e.get("unread").is_none()) else { return false };
+    let screen = e.get("screen").and_then(Value::as_str).unwrap_or("");
+    !s.reader.osu || screen.contains("Gameplay") || screen == "ScreenStageInformation"
+}
+
+// the chart's .osu, the same one a play of it is sent with, its song and who made it
+fn convert_selected(e: &Value) -> Option<EttChart> {
+    let key = e.pointer("/chart/key")?.as_str()?.to_string();
+    let path = crate::etterna::song_file(&crate::etterna::locate()?, e.pointer("/song/file")?.as_str()?)?;
+    let bytes = crate::read_capped_sync(&path, crate::MAX_CHART_BYTES).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let extension = path.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let osu = if extension.eq_ignore_ascii_case("osu") {
+        text.to_string()
+    } else {
+        let want = crate::etterna::chart::Wanted {
+            keys: e.pointer("/chart/keys").and_then(Value::as_u64).unwrap_or(0) as usize,
+            difficulty: etterna_difficulty(e).unwrap_or("Edit"),
+            meter: e.pointer("/chart/meter").and_then(Value::as_i64).unwrap_or(0),
+        };
+        crate::etterna::chart::to_osu(&text, &extension, &want)?
+    };
+    let clock = (!extension.eq_ignore_ascii_case("osu")).then(|| {
+        let want = crate::etterna::chart::Wanted {
+            keys: e.pointer("/chart/keys").and_then(Value::as_u64).unwrap_or(0) as usize,
+            difficulty: etterna_difficulty(e).unwrap_or("Edit"),
+            meter: e.pointer("/chart/meter").and_then(Value::as_i64).unwrap_or(0),
+        };
+        crate::etterna::chart::row_clock(&text, &extension, &want).map(Arc::new)
+    }).flatten();
+    let field = |name: &str| osu.lines().find_map(|l| l.strip_prefix(name)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let dir = path.parent()?;
+    let audio = |name: &str| [".ogg", ".mp3", ".wav", ".flac"].iter().any(|x| name.ends_with(x));
+    let files: Vec<(PathBuf, String)> = std::fs::read_dir(dir).ok()?.flatten().map(|f| (f.path(), f.file_name().to_string_lossy().to_lowercase())).collect();
+    // named in any case, the songs come from windows; Etterna plays the folder's song when none is named
+    let named = field("AudioFilename:").map(|n| n.to_lowercase());
+    let music = files.iter().find(|(_, n)| Some(n) == named.as_ref()).or_else(|| files.iter().find(|(_, n)| audio(n))).map(|(p, _)| p.clone());
+    let meter = e.pointer("/chart/meter").and_then(Value::as_i64).unwrap_or(1);
+    Some(EttChart { md5: crate::replays::md5_hex(osu.as_bytes()), creator: field("Creator:"), version: field("Version:"), music, key, osu, meter, clock, path: path.clone(), keys: e.pointer("/chart/keys").and_then(Value::as_u64).unwrap_or(0) as usize, difficulty: etterna_difficulty(e).unwrap_or("Edit") })
+}
+
+// the notes the reader saw judged since its last line: { reset, judged: [[row, column, offset ms or null]] }
+pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
+    let reset = ev.get("reset").and_then(Value::as_bool) == Some(true);
+    let scale = if reset { crate::etterna::locate().and_then(|r| crate::etterna::score::judge_scale(&r)).unwrap_or(1.0) } else { 1.0 };
+    let send = {
+        let mut s = b.st();
+        let settings = s.config.settings.clone();
+        let t = &mut s.reader;
+        let keys = t.etterna.as_ref().and_then(|e| e.pointer("/chart/keys")).and_then(Value::as_u64).unwrap_or(0) as usize;
+        if !(1..=18).contains(&keys) {
+            return;
+        }
+        if reset || t.ett_lanes.as_ref().is_none_or(|l| l.columns.len() != keys) {
+            t.ett_lanes = Some(EttLanes { scale, columns: vec![EttLane::default(); keys] });
+        }
+        let lanes = t.ett_lanes.as_mut().expect("set above");
+        for j in ev.get("judged").and_then(Value::as_array).into_iter().flatten() {
+            let Some(c) = j.get(1).and_then(Value::as_u64).and_then(|c| lanes.columns.get_mut(c as usize)) else { continue };
+            let offset = j.get(2).and_then(Value::as_f64);
+            c.points += offset.map_or(crate::etterna::score::WIFE3_MISS, |ms| crate::etterna::score::wife3(ms, lanes.scale));
+            c.counts[ett_judgement(offset, lanes.scale)] += 1;
+            c.taps += 1;
+        }
+        let live = ett_lanes_shown(lanes, settings.as_ref());
+        let columns: Vec<[u32; 6]> = lanes.columns.iter().map(|c| c.counts).collect();
+        let changed = t.ett_live != live;
+        let due = changed && (reset || now_ms() - t.live_sent_at >= LIVE_EVERY_MS);
+        t.ett_live = live;
+        if due {
+            t.live_sent_at = now_ms();
+        }
+        let judge = reset.then(|| crate::etterna::score::judge_of(scale)).flatten();
+        crate::live::on_etterna_events(&mut s, ev, columns, judge);
+        if reset {
+            s.reader.ett_played = None;
+        }
+        if let (Some(notes), Some(chart)) = (ev.get("notes").cloned(), s.reader.ett_chart.clone()) {
+            let b2 = b.clone();
+            b.spawn(async move {
+                let Ok(Some(p)) = tokio::task::spawn_blocking(move || played(&chart, &notes)).await else { return };
+                let mut s = b2.st();
+                if s.reader.ett_chart.as_ref().is_some_and(|c| c.key == p.key) {
+                    s.reader.ett_played = Some(Arc::new(p));
+                }
+            });
+        }
+        due
+    };
+    if send {
+        b.broadcast();
+    }
+}
+
+// the same shape as live_accuracy's, the accuracy as wife%
+fn ett_lanes_shown(lanes: &EttLanes, settings: Option<&crate::types::Settings>) -> Option<Value> {
+    let keys = lanes.columns.len();
+    let thumb_left = !settings.is_some_and(|s| s.thumb_right);
+    let own = settings.and_then(|s| s.fingers.get(&keys.to_string())).map(Vec::as_slice);
+    let fingers = crate::analysis::column_fingers(keys, thumb_left, own);
+    let wife = |points: f64, taps: u32| (taps > 0).then(|| (points / (2.0 * taps as f64) * 10_000.0).round() / 100.0);
+    let mut hands = [(0.0, 0u32); 2];
+    let columns: Vec<Value> = lanes
+        .columns
+        .iter()
+        .zip(&fingers)
+        .map(|(c, (hand, finger))| {
+            let h = &mut hands[usize::from(*hand == "right")];
+            h.0 += c.points;
+            h.1 += c.taps;
+            json!({ "hand": hand, "finger": finger, "acc": wife(c.points, c.taps), "misses": c.counts[5] })
+        })
+        .collect();
+    let judged = hands[0].1 + hands[1].1;
+    (judged > 0).then(|| json!({ "columns": columns, "hands": { "left": wife(hands[0].0, hands[0].1), "right": wife(hands[1].0, hands[1].1) }, "judged": judged, "wife": true }))
+}
+
+pub(crate) fn etterna_difficulty(e: &Value) -> Option<&'static str> {
+    let d = e.pointer("/chart/difficulty")?.as_u64()?;
+    ["Beginner", "Easy", "Medium", "Hard", "Challenge", "Edit"].get(d as usize).copied()
+}
+
+// the rate picked at song select, and the one being played once a song starts. Etterna keeps it as
+// a float, 1.1 coming out as 1.100000023841858
+pub(crate) fn etterna_rate(e: &Value) -> f64 {
+    let play = e.get("screen").and_then(Value::as_str).is_some_and(|s| s.contains("Gameplay") || s == "ScreenStageInformation");
+    let r = e.get(if play { "play_rate" } else { "rate" }).and_then(Value::as_f64).filter(|r| *r > 0.0).unwrap_or(1.0);
+    (r * 100.0).round() / 100.0
+}
+
+// the account a play finishing now is sent to
+pub(crate) fn binding(s: &crate::State) -> Option<Binding> {
+    let status = s.connection.status.as_str();
+    s.config.connection.as_ref().filter(|c| c.refresh_token.is_some() && ["connected", "offline", "not_in_beta"].contains(&status)).map(|c| Binding {
+        issuer: c.issuer.clone(),
+        environment: c.environment.clone(),
+        user_id: c.user_id.clone(),
+        installation_id: c.installation_id.clone(),
+    })
+}
+
+// the reader's Etterna part, on every line it sends
+pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
+    let e = e.filter(|v| v.is_object()).cloned();
+    let screen = e.as_ref().and_then(|e| e.get("screen")).and_then(Value::as_str).unwrap_or("");
+    let (changed, finished) = {
+        let mut s = b.st();
+        let t = &mut s.reader;
+        // a song played, not a replay watched or practice: those screens are named apart
+        let mut finished = None;
+        if ["ScreenGameplay", "ScreenNetGameplay"].contains(&screen) {
+            t.etterna_since.get_or_insert(now_ms());
+        } else if screen.contains("Evaluation") {
+            finished = t.etterna_since.take().zip(e.clone());
+        } else if !screen.is_empty() && screen != "ScreenStageInformation" {
+            t.etterna_since = None;
+        }
+        let before = t.etterna.as_ref().map(etterna_public);
+        t.etterna = e;
+        t.ett_read_at = now_ms();
+        let key = t.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str).map(String::from);
+        if key != t.ett_chart_for {
+            t.ett_chart_for = key.clone();
+            t.ett_chart = None;
+            if let (Some(key), Some(e)) = (key, t.etterna.clone()) {
+                let b2 = b.clone();
+                b.spawn(async move {
+                    let Ok(Some(chart)) = tokio::task::spawn_blocking(move || convert_selected(&e)).await else { return };
+                    let mut s = b2.st();
+                    if s.reader.ett_chart_for.as_deref() == Some(key.as_str()) {
+                        s.reader.ett_chart = Some(Arc::new(chart));
+                    }
+                });
+            }
+        }
+        (t.etterna.as_ref().map(etterna_public) != before, finished)
+    };
+    if changed {
+        b.broadcast();
+    }
+    if let Some((since, eval)) = finished {
+        let b2 = b.clone();
+        // the input file can be a moment older than the first line read in the song
+        b.spawn(async move { crate::etterna::score::finished(&b2, eval, since - 60_000).await });
     }
 }
 
@@ -566,13 +865,7 @@ fn on_play_finished(b: &Arc<Bridge>, finish: PendingFinish, rs: Option<Value>) {
             drop(s);
             return log!("skip (sending plays is off): {label}");
         }
-        let status = s.connection.status.clone();
-        let binding = s.config.connection.as_ref().filter(|c| c.refresh_token.is_some() && ["connected", "offline", "not_in_beta"].contains(&status.as_str())).map(|c| Binding {
-            issuer: c.issuer.clone(),
-            environment: c.environment.clone(),
-            user_id: c.user_id.clone(),
-            installation_id: c.installation_id.clone(),
-        });
+        let binding = binding(&s);
         let item = Item {
             id: format!("cbt-{}", uuid::Uuid::new_v4()),
             session_id: b.session_id.clone(),
@@ -596,6 +889,7 @@ fn on_play_finished(b: &Arc<Bridge>, finish: PendingFinish, rs: Option<Value>) {
                 score: Value::Null,
                 accuracy: g("accuracy"),
                 result_created_at: Value::Null,
+                etterna: None,
             },
             phase: "waiting_replay".into(),
             replay: None,
@@ -631,6 +925,10 @@ pub(crate) fn reader_gone(b: &Arc<Bridge>) {
         let t = &mut s.reader;
         t.connected = false;
         t.gone();
+        // a blocked reader is started again now and then to pick up the fix, Etterna's still there
+        if t.blocked.is_none() {
+            t.etterna = None;
+        }
         t.prev_state = None;
         t.last_play = None;
         t.pending_finish = None;
@@ -658,7 +956,7 @@ pub(crate) fn set_blocked(b: &Arc<Bridge>, blocked: Option<String>) {
         let changed = s.reader.blocked != blocked;
         if changed {
             if let Some(fix) = &blocked {
-                log!("osu! is running but can't be read; fix: {fix}");
+                log!("a game is running but can't be read; fix: {fix}");
             }
             s.reader.blocked = blocked;
         }

@@ -154,6 +154,11 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             // /cover/selected?md5=: the selected map's, the md5 only keeps the browser from reusing another's
             let file = if id == "selected" {
                 replays::selected_cover(b)
+            } else if id == "etterna" {
+                // ?chart= as with selected, the song Etterna has up
+                let file = b.st().reader.etterna.as_ref().and_then(|e| e.pointer("/song/file")).and_then(Value::as_str).map(String::from);
+                let Some(file) = file else { return empty(404) };
+                tokio::task::spawn_blocking(move || crate::etterna::background(&crate::etterna::song_file(&crate::etterna::locate()?, &file)?)).await.ok().flatten()
             } else {
                 let item = b.st().queue.items.iter().find(|i| i.id == id).cloned();
                 let Some(item) = item else { return empty(404) };
@@ -208,6 +213,14 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
         }
+        // the chart selected in Etterna, ?chart= the key of the one the page has up
+        if path == "/dan/etterna" {
+            let chart = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "chart").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            let (status, body) = crate::dan::etterna(b, &chart).await;
+            let mut res = json(status, &body);
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return res;
+        }
         // the rate changer's map at ?rate=
         if let Some(md5) = path.strip_prefix("/dan/rate/") {
             let rate = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "rate").and_then(|(_, v)| v.parse::<f64>().ok());
@@ -222,8 +235,10 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             return res;
         }
         if path == "/skin/chart" {
-            let play = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "play").map(|(_, v)| v.into_owned());
-            let (status, body) = crate::skin::chart(b, play.as_deref()).await;
+            let query: Vec<(String, String)> = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+            let play = query.iter().find(|(k, _)| k == "play").map(|(_, v)| v.clone());
+            let etterna = query.iter().any(|(k, v)| k == "for" && v == "etterna");
+            let (status, body) = crate::skin::chart(b, play.as_deref(), etterna).await;
             let mut res = json(status, &body);
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
@@ -242,7 +257,13 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
         }
+        // ?for=etterna or ?for=osu: which game the skin page edits for, until it says otherwise
         if path == "/skin" {
+            match url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "for").map(|(_, v)| v.into_owned()).as_deref() {
+                Some("etterna") => crate::skin::set_for_etterna(true),
+                Some("osu") => crate::skin::set_for_etterna(false),
+                _ => {}
+            }
             let mut res = json(200, &crate::skin::info(b));
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
@@ -328,7 +349,8 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         // what Hashi has applied to the skin, by keymode, for the page to start from
         if path == "/skin/applied" {
             let Ok(found) = crate::skin::current(b) else { return empty(404) };
-            let mut res = json(200, &crate::skin_render::applied(&found.dir));
+            let applied = if crate::skin::for_etterna() { crate::etterna::app::applied(b) } else { crate::skin_render::applied(&found.dir) };
+            let mut res = json(200, &applied);
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return res;
         }
@@ -492,7 +514,7 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         }
         if path == "/skin/fix" {
             let Ok(found) = crate::skin::current(b) else { return empty(404) };
-            if found.client != "lazer" {
+            if found.client != "lazer" || crate::skin::for_etterna() {
                 return empty(404);
             }
             let b2 = b.clone();
@@ -512,8 +534,8 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             let get = |name: &str| query.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
             let (Some(skin), Some(speed)) = (get("skin"), get("speed").and_then(|v| v.parse::<f64>().ok())) else { return empty(400) };
             let b = b.clone();
-            let choice = crate::etterna::app::Choice { skin, speed };
-            return match tokio::task::spawn_blocking(move || crate::etterna::app::set_up(&b, &choice)).await {
+            let choice = crate::etterna::app::Choice { skin, speed, edits: Default::default() };
+            return match tokio::task::spawn_blocking(move || crate::etterna::app::pick(&b, choice)).await {
                 Ok(Ok(v)) => json(200, &v),
                 Ok(Err(e)) => json(422, &serde_json::json!({ "error": e })),
                 Err(_) => empty(500),
@@ -521,6 +543,22 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         }
         // /skin/apply?keys=7&edits=<json>&state=<the page's own json>, /skin/undo
         if path == "/skin/apply" || path == "/skin/undo" {
+            // for Etterna the edits go into its noteskin, never the osu! skin
+            if crate::skin::for_etterna() {
+                let query = skin_query(&req);
+                let state = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "state").map(|(_, v)| v.into_owned());
+                let undo = path == "/skin/undo";
+                if !undo && query.is_none() {
+                    return json(422, &serde_json::json!({ "error": "No keymode given." }));
+                }
+                let b2 = b.clone();
+                let work = move || crate::etterna::app::apply_edits(&b2, query.filter(|_| !undo).map(|(keys, _, edits)| (keys, edits, state)));
+                return match tokio::task::spawn_blocking(work).await {
+                    Ok(Ok(v)) => json(200, &v),
+                    Ok(Err(e)) => json(422, &serde_json::json!({ "error": e })),
+                    Err(_) => empty(500),
+                };
+            }
             let Ok(found) = crate::skin::current(b) else { return empty(404) };
             let query = skin_query(&req);
             let state = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "state").map(|(_, v)| v.into_owned());

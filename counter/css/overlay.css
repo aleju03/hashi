@@ -437,6 +437,33 @@
   margin-top: 2px;
 }
 
+.ov-result .hands-more {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.ov-result .hands-more:hover, .ov-result .hands-more.on {
+  color: #fff;
+}
+
+.ov-result .hands-more::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 2px 2px 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  transition: transform 0.15s;
+}
+
+.ov-result .hands-more.on::after {
+  margin-bottom: -1px;
+  transform: rotate(-135deg);
+}
+
 .ov-result .acc {
   font-size: 26px;
   font-weight: 800;

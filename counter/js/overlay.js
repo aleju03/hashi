@@ -83,18 +83,19 @@ function ovSave(change = () => {}) {
   render();
 }
 
-const ovPlaying = () => snapshot?.reader.state === "play";
+const ovEtterna = () => etternaShown(snapshot?.reader);
+const ovPlaying = () => (ovEtterna() ? snapshot.reader.etterna.screen === "play" : snapshot?.reader.state === "play");
 
 // the selected map's background, swapped in once it's loaded so the card never shows it half drawn
 function ovArt(map) {
   if (!ov.set.art || !map) return null;
-  if (ov.art.md5 !== map.md5) {
-    const md5 = map.md5;
+  if (ov.art.md5 !== (map.md5 ?? map.chart)) {
+    const md5 = map.md5 ?? map.chart;
     ov.art.md5 = md5;
     const img = new Image();
     img.onload = () => ov.art.md5 === md5 && ((ov.art.src = img.src), render());
     img.onerror = () => ov.art.md5 === md5 && ((ov.art.src = null), render());
-    img.src = `${BRIDGE}/cover/selected?md5=${md5}`;
+    img.src = map.ett ? `${BRIDGE}/cover/etterna?chart=${encodeURIComponent(md5)}` : `${BRIDGE}/cover/selected?md5=${md5}`;
   }
   return ov.art.src;
 }
@@ -112,7 +113,7 @@ function ovMap(map) {
     el("div", { class: "numbers" },
       el("span", { class: "msd" },
         !d ? el("b", { class: "wait" }) : d.msd != null && el("b", {}, d.msd.toFixed(2)),
-        el("small", {}, `${ratingName(map.keys)}${d && d.rate !== 1 ? ` ${d.rate}x` : ""}`)),
+        el("small", {}, `${ratingName(map.keys, d?.msdLn)}${d && d.rate !== 1 ? ` ${d.rate}x` : ""}`)),
       dans.length > 0 && el("span", { class: "dans" }, dans.map((x) => danBadge(x, d.keys)))));
 }
 
@@ -132,13 +133,22 @@ function ovResult(p, map) {
     elsewhere && el("span", { class: "title", title: `${p.play.artist ?? ""} - ${chartName(p.play)}` }, chartName(p.play)),
     el("div", { class: "how" },
       acc && el("b", { class: "acc" }, acc),
-      mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: p.play.rate })))),
+      mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: p.play.rate }))),
+      // by hand and column only when asked for; on stream nobody clicks, so it shows as set
+      p.live && ov.set.live && !STREAM && el("button", {
+        class: `link hands-more${ov.handsOpen ? " on" : ""}`,
+        "aria-expanded": String(!!ov.handsOpen),
+        onclick: () => {
+          ov.handsOpen = !ov.handsOpen;
+          render();
+        },
+      }, "Hands")),
     (p.rank || typeof r?.msd === "number" || r?.dan) && el("div", { class: "where", style: since(`where ${p.id}`) },
       p.rank && el("span", { class: `rank${p.rank.best ? " best" : ""}`, title: p.rank.best ? "A new best on this map" : "Not a new best" },
         `#${p.rank.position}`, p.rank.total && el("small", {}, ` of ${p.rank.total}`)),
       typeof r?.msd === "number" && el("span", { class: "msd" }, el("b", {}, r.msd.toFixed(2)), ` ${ratingName(p.play.keys)}`),
       r?.dan && snapshot.showDans !== false && danText(r.dan)),
-    p.live && ov.set.live && ovLive(p.live),
+    p.live && ov.set.live && (STREAM || ov.handsOpen) && ovLive(p.live),
     ["fail", "wait"].includes(status.kind) && status.detail && el("p", { class: "why" }, status.detail));
 }
 
@@ -180,9 +190,11 @@ function ovNow(map) {
   const last = snapshot.plays[0];
   const playing = ovPlaying();
   const fresh = !playing && ovFresh(last);
-  const live = playing && ov.set.live && snapshot.reader.live;
+  const ett = ovEtterna();
+  const live = playing && ov.set.live && (ett ? snapshot.reader.etterna.live : snapshot.reader.live);
+  const empty = ett ? "Pick a chart in Etterna to see it here." : snapshot.reader.osu ? "Select a mania map in osu! to see it here." : "Open osu! to see your map here.";
   return [
-    map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, snapshot.reader.osu ? "Select a mania map in osu! to see it here." : "Open osu! to see your map here."),
+    map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty),
     live ? ovLive(live) : !STREAM && !ov.set.last ? null : fresh ? ovResult(last, map) : last && !playing && ovLast(last),
   ];
 }
@@ -207,7 +219,8 @@ function ovBoard(map) {
     node.style.setProperty("--rows", ov.set.rows);
     return node;
   };
-  if (!map) return body(el("p", { class: "ov-empty" }, "Select a mania map in osu! to see its leaderboard."));
+  if (!map) return body(el("p", { class: "ov-empty" }, ovEtterna() ? "Pick a chart in Etterna to see its leaderboard." : "Select a mania map in osu! to see its leaderboard."));
+  if (map.ett) return body(el("p", { class: "ov-empty" }, "Mania Tracker has no leaderboards for Etterna charts."));
   if (!board || boardKey(board) !== boardKey(map)) setBoard(map, true);
   else boardChanged();
   const { data } = board;
@@ -309,7 +322,7 @@ function overlayCard() {
     card.replaceChildren(el("p", { class: "status warn" }, helperDown ? "Lost Hashi's helper. Reconnecting." : ""));
     return card;
   }
-  const map = snapshot.reader.map;
+  const map = shownMap();
   const newest = snapshot.plays[0]?.id;
   const flash = ov.newest !== undefined && newest && newest !== ov.newest;
   ov.newest = newest ?? null;
@@ -359,7 +372,7 @@ function ovSetZoom(card, z) {
   card.style.zoom = z;
 }
 
-// the card at one layout, as big as it fits the window, and whether the map's name shows whole
+// the card at one layout, as big as it fits the window, and whether the map's name and the line under it show whole
 function ovTry(card, layout) {
   card.classList.toggle("side", layout.side);
   card.classList.toggle("stack", layout.stack);
@@ -381,23 +394,21 @@ function ovTry(card, layout) {
     // above the numbers it takes as many lines as it needs, and no more
     if (layout.above && title) lines(Math.max(1, Math.min(OV_LINES_MAX, Math.round(title.scrollHeight / 20))));
   }
-  const whole = !title || (title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1);
+  const by = map?.querySelector(".by");
+  const whole = (!title || (title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1)) && (!by || by.scrollWidth <= by.clientWidth + 1);
   return { z, whole, lines: Number(map?.style.getPropertyValue("--lines")) || 1 };
 }
 
 // what's playing fills the window: of the ways it can be laid out, the one it's biggest in with the
-// map's name whole. side by side for a wide window, each hand over its columns for a tall one
+// map's name and artist whole. each hand over its columns for a tall one
 function ovFitNow(card) {
-  const under = card.querySelector(".ov-map ~ :is(.ov-live, .ov-result, .ov-last)");
   const live = card.querySelector(".ov-live");
   let best = null;
-  for (const side of under ? [false, true] : [false]) {
-    for (const stack of live ? [false, true] : [false]) {
-      for (const above of [false, true]) {
-        const got = ovTry(card, { side, stack, above });
-        const better = !best || (got.whole !== best.got.whole ? got.whole : got.z > best.got.z + 0.001);
-        if (better) best = { layout: { side, stack, above }, got };
-      }
+  for (const stack of live ? [false, true] : [false]) {
+    for (const above of [false, true]) {
+      const got = ovTry(card, { side: false, stack, above });
+      const better = !best || (got.whole !== best.got.whole ? got.whole : got.z > best.got.z + 0.001);
+      if (better) best = { layout: { side: false, stack, above }, got };
     }
   }
   const got = ovTry(card, best.layout);

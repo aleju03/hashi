@@ -139,7 +139,47 @@ pub(crate) fn mod_rate(mods: &Value, acronyms: &[String]) -> f64 {
     (rate.clamp(0.5, 2.0) * 100.0).round() / 100.0
 }
 
+// what Etterna shows, in the same shape. its chart is known by the .osu a play of it is sent with
+fn etterna_body(s: &State) -> Option<Value> {
+    let e = s.reader.etterna.as_ref()?;
+    let name = e.get("screen").and_then(Value::as_str).unwrap_or("");
+    let replay = if site_has_state(s, "watching_replay") { "watching_replay" } else { "spectating" };
+    let state = match name {
+        "ScreenSelectMusic" | "ScreenNetSelectMusic" | "ScreenStageInformation" => "song_select",
+        _ if name.contains("Replay") => replay,
+        _ if name.contains("Gameplay") => "playing",
+        _ if name.contains("Evaluation") => "results",
+        _ => "menu",
+    };
+    let key = e.pointer("/chart/key").and_then(Value::as_str);
+    let chart = s.reader.ett_chart.as_ref().filter(|c| Some(c.key.as_str()) == key);
+    let beatmap = match chart {
+        Some(c) if !no_map(state) => json!({
+            "md5": c.md5,
+            "beatmap_id": null,
+            "artist": clip(e.pointer("/song/artist")),
+            "title": clip(e.pointer("/song/title")),
+            "version": c.version.as_ref().map(|x| x.chars().take(PRESENCE_TEXT_MAX).collect::<String>()),
+            "creator": c.creator.as_ref().map(|x| x.chars().take(PRESENCE_TEXT_MAX).collect::<String>()),
+            "key_count": e.pointer("/chart/keys").and_then(Value::as_u64).filter(|k| (1..=10).contains(k)),
+        }),
+        _ => Value::Null,
+    };
+    Some(json!({
+        "game_client": "etterna",
+        "state": state,
+        "ruleset": "mania",
+        "beatmap": beatmap,
+        "mods": [],
+        "rate": crate::game::etterna_rate(e),
+        "etterna": { "chart_key": key },
+    }))
+}
+
 pub(crate) fn presence_body(s: &mut State) -> Option<Value> {
+    if crate::game::etterna_active(s) {
+        return etterna_body(s);
+    }
     let raw = s.reader.last_frame.as_ref()?;
     if !s.reader.osu {
         return None;

@@ -83,6 +83,8 @@ pub(crate) struct LiveState {
     busy: bool,
     paused_until: i64,
     charts: HashSet<String>,
+    // "md5/kind" of the Etterna song art sent or being sent
+    art: HashSet<String>,
     max_per_batch: usize,
     plays: u64,
     // a Random play waits a moment for its seed to be read
@@ -98,6 +100,17 @@ pub(crate) struct LiveState {
     // the play a song is going out for, and one it was given up on
     song_task: Option<String>,
     song_given_up: Option<String>,
+    // an Etterna play: the columns held, the judgements by column, and the judge it's played at
+    ett_down: u32,
+    ett_columns: Vec<[u32; 6]>,
+    ett_judge: u32,
+    // when this Etterna play began waiting for its chart as played
+    ett_waiting_from: Option<i64>,
+    // when Etterna went to a screen between gameplay, the results and the song select
+    ett_between_from: Option<i64>,
+    // Etterna's results for the play's notes so far, and how many of them the stream has
+    ett_judged: Vec<Value>,
+    ett_judged_sent: usize,
 }
 
 impl Default for LiveState {
@@ -117,6 +130,7 @@ impl Default for LiveState {
             busy: false,
             paused_until: 0,
             charts: HashSet::new(),
+            art: HashSet::new(),
             max_per_batch: MAX_EVENTS_PER_BATCH,
             plays: 0,
             seed_wait_since: None,
@@ -128,6 +142,13 @@ impl Default for LiveState {
             song: None,
             song_task: None,
             song_given_up: None,
+            ett_down: 0,
+            ett_columns: vec![],
+            ett_judge: 4,
+            ett_waiting_from: None,
+            ett_between_from: None,
+            ett_judged: vec![],
+            ett_judged_sent: 0,
         }
     }
 }
@@ -169,6 +190,45 @@ pub(crate) fn on_keys(b: &Arc<Bridge>, keys: &Value) {
     }
     let more = changes(&s.live.frames, &raw);
     s.live.frames.extend(more);
+}
+
+// an Etterna play's notes judged and keys pressed since the last: { reset, inputs: [[column, press, seconds]] }
+pub(crate) fn on_etterna_events(s: &mut State, ev: &Value, columns: Vec<[u32; 6]>, judge: Option<u32>) {
+    s.live.ett_columns = columns;
+    if let Some(j) = judge {
+        s.live.ett_judge = j;
+    }
+    if !turned_on(s) {
+        return;
+    }
+    if ev.get("reset").and_then(Value::as_bool) == Some(true) {
+        s.live.restarted = !s.live.frames.is_empty();
+        s.live.frames.clear();
+        s.live.ett_down = 0;
+        s.live.ett_judged.clear();
+    }
+    // Etterna's own result for each note as it's judged: [row, column, offset ms or null for a miss],
+    // with the note's time on the uploaded .osu's timeline
+    let key = s.reader.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str);
+    let clock = s.reader.ett_chart.as_ref().filter(|c| Some(c.key.as_str()) == key).and_then(|c| c.clock.clone());
+    for j in ev.get("judged").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(row), Some(col)) = (j.get(0).and_then(Value::as_i64), j.get(1).and_then(Value::as_u64)) else { continue };
+        // as Etterna keeps it: real seconds
+        let offset = j.get(2).and_then(Value::as_f64).map(|ms| ms / 1000.0);
+        let time = clock.as_ref().map(|c| (c.ms(row) * 1000.0).round() / 1000.0);
+        s.live.ett_judged.push(json!({ "column": col, "row": row, "time": time, "offset": offset }));
+    }
+    for i in ev.get("inputs").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(col), Some(press), Some(secs)) = (i.get(0).and_then(Value::as_u64), i.get(1).and_then(Value::as_bool), i.get(2).and_then(Value::as_f64)) else { continue };
+        if col >= 18 {
+            continue;
+        }
+        let down = if press { s.live.ett_down | 1 << col } else { s.live.ett_down & !(1 << col) };
+        if down != s.live.ett_down {
+            s.live.ett_down = down;
+            s.live.frames.push((secs * 1000.0, down));
+        }
+    }
 }
 
 // read over from the start, the same presses: all of them again, or the first part of a long
@@ -243,7 +303,7 @@ pub(crate) async fn live_tick(b: &Arc<Bridge>) {
         } else {
             ""
         };
-        if !status.is_empty() || !s.reader.osu {
+        if !status.is_empty() || !(s.reader.osu || crate::game::etterna_active(&s)) {
             let status = if status.is_empty() { "waiting" } else { status };
             if s.live.status != "error" || !on {
                 set_status(b, &mut s, status, None);
@@ -276,6 +336,9 @@ pub(crate) async fn live_tick(b: &Arc<Bridge>) {
 
 // turns what the reader shows now into events for the stream
 fn follow(s: &mut State) {
+    if crate::game::etterna_active(s) {
+        return follow_etterna(s);
+    }
     let Some(body) = crate::presence::presence_body(s) else { return };
     let state = body.get("state").and_then(Value::as_str).unwrap_or("idle").to_string();
     let beatmap = body.get("beatmap").cloned().unwrap_or(Value::Null);
@@ -379,6 +442,145 @@ fn follow(s: &mut State) {
         if play.clock != Some((time, paused, resuming)) {
             play.clock = Some((time, paused, resuming));
             out.push(clock_event(&id, time, paused, resuming, age, rate, health));
+        }
+    }
+    if let Some(mut stats) = stats.filter(|x| Some(x) != play.stats.as_ref()) {
+        play.stats = Some(stats.clone());
+        stats["type"] = json!("stats");
+        stats["play_id"] = json!(id);
+        out.push(stats);
+    }
+    for e in out {
+        push(s, e);
+    }
+}
+
+// the same events for an Etterna play, its chart as the .osu a finished play is sent with
+// play_start's etterna block: the pack, and the modifiers Hashi's noteskin wrote as the notefield loaded
+fn ett_start(e: &Value, judge: u32) -> Value {
+    let mut out = json!({ "chart_key": e.pointer("/chart/key"), "judge": judge });
+    if let Some(pack) = e.pointer("/song/pack").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
+        out["pack"] = json!(pack.chars().take(200).collect::<String>());
+    }
+    let file = crate::etterna::locate().map(|r| r.join("Save").join("Hashi options.txt"));
+    let fresh = file.as_ref().and_then(|f| std::fs::metadata(f).ok()?.modified().ok()?.elapsed().ok()).is_some_and(|age| age.as_secs() < 60);
+    if let Some(text) = file.filter(|_| fresh).and_then(|f| std::fs::read_to_string(f).ok()) {
+        let text = text.trim();
+        if !text.is_empty() {
+            out["modifiers"] = json!(text.chars().take(300).collect::<String>());
+        }
+    }
+    out
+}
+
+fn follow_etterna(s: &mut State) {
+    let Some(body) = crate::presence::presence_body(s) else { return };
+    let state = body.get("state").and_then(Value::as_str).unwrap_or("idle").to_string();
+    // Etterna passes through screens of its own between gameplay and the results (and saving the
+    // profile after them); a play on the stream waits those out rather than ending as a quit
+    if state == "menu" && (s.live.play.is_some() || s.live.state.as_ref().is_some_and(|x| x["state"] == "results")) {
+        let since = *s.live.ett_between_from.get_or_insert_with(now_ms);
+        if now_ms() - since < 5000 {
+            return;
+        }
+    } else {
+        s.live.ett_between_from = None;
+    }
+    let state_event = json!({ "type": "state", "state": state, "client": "etterna" });
+    let key = state_event.to_string();
+    if s.live.state_key.as_deref() != Some(&key) {
+        s.live.state_key = Some(key);
+        s.live.state = Some(state_event.clone());
+        push(s, state_event);
+    }
+    let playing = state == "playing";
+    let e = s.reader.etterna.clone().unwrap_or(Value::Null);
+    let beatmap = body.get("beatmap").cloned().unwrap_or(Value::Null);
+    let file_md5 = beatmap.get("md5").and_then(Value::as_str).map(String::from);
+    // the chart as played, with its modifiers, once Hashi has it; the chart's file otherwise
+    let key = e.pointer("/chart/key").and_then(Value::as_str);
+    let played = s.reader.ett_played.clone().filter(|p| Some(p.key.as_str()) == key);
+    let md5 = played.as_ref().map(|p| p.md5.clone()).or(file_md5.clone());
+    let retry = playing && s.live.restarted && s.live.play.as_ref().is_some_and(|p| p.sent > 0);
+    let other_map = s.live.play.as_ref().is_some_and(|p| Some(&p.md5) != md5.as_ref() && Some(&p.md5) != file_md5.as_ref());
+    // a fail leaves gameplay for the results at once: the play ends there, as a fail at the song's
+    // last time read
+    let failed = e.pointer("/play/failed").and_then(Value::as_bool) == Some(true);
+    if s.live.play.is_some() && (!playing || retry || other_map) {
+        let reason = if retry {
+            "retry"
+        } else if state == "results" && failed {
+            "failed"
+        } else if state == "results" {
+            "passed"
+        } else {
+            "quit"
+        };
+        let at = s.live.play.as_ref().and_then(|p| p.clock).map(|c| c.0);
+        if reason == "failed" { end_play_at(s, reason, at) } else { end_play(s, reason) }
+    }
+    s.live.restarted = false;
+    let time = e.get("music_seconds").and_then(Value::as_f64).map(|t| (t * 1000.0).round() as i64);
+    if !playing {
+        s.live.frames.clear();
+        s.live.ett_down = 0;
+        s.live.ett_waiting_from = None;
+        return;
+    }
+    let Some(md5) = md5 else { return };
+    // the played chart comes a moment after gameplay begins; a reader that can't read it doesn't hold
+    // the play up for long
+    let since = *s.live.ett_waiting_from.get_or_insert_with(now_ms);
+    if s.live.play.is_none() && played.is_none() && now_ms() - since < 3000 {
+        return;
+    }
+    if s.live.play.is_none() {
+        s.live.plays += 1;
+        let text = |k: &str| beatmap.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let start = json!({
+            "type": "play_start",
+            "play_id": format!("{}-{}", now_ms(), s.live.plays),
+            "client": "etterna",
+            "beatmap": { "md5": md5, "title": text("title"), "artist": text("artist"), "creator": text("creator"), "version": text("version"), "keys": beatmap.get("key_count") },
+            "mods": body.get("mods").cloned().unwrap_or(json!([])),
+            "rate": body.get("rate").cloned().unwrap_or(json!(1)),
+            "seed": null,
+            "etterna": ett_start(&e, s.live.ett_judge),
+        });
+        s.live.play = Some(Play { id: start["play_id"].as_str().unwrap_or("").into(), md5, start: start.clone(), sent: 0, clock: None, moved_at: now_ms(), started: false, opened_at: now_ms(), had_health: false, empty_since: None, stats: None });
+        s.live.ett_judged_sent = 0;
+        push(s, start);
+    }
+    send_frames(s);
+    if s.live.ett_judged_sent > s.live.ett_judged.len() {
+        s.live.ett_judged_sent = 0;
+    }
+    if s.live.ett_judged_sent < s.live.ett_judged.len() {
+        let id = s.live.play.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+        let per = limit(s, "max_frames_per_batch", MAX_FRAMES_PER_EVENT).max(1);
+        let chunks: Vec<Value> = s.live.ett_judged[s.live.ett_judged_sent..].chunks(per).map(|c| json!({ "type": "judgements", "play_id": id, "judgements": c })).collect();
+        s.live.ett_judged_sent = s.live.ett_judged.len();
+        for e in chunks {
+            push(s, e);
+        }
+    }
+    let age = now_ms() - s.reader.ett_read_at;
+    let rate = play_rate(&s.live.play);
+    let paused = e.get("paused").and_then(Value::as_bool) == Some(true);
+    let judgements: Vec<u64> = e.pointer("/play/judgements").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0)).collect()).unwrap_or_default();
+    let stats = (judgements.len() == 6).then(|| {
+        let names = ["perfect", "great", "good", "ok", "meh", "miss"];
+        let hits: serde_json::Map<String, Value> = names.iter().zip(&judgements).map(|(n, c)| (n.to_string(), json!(c))).collect();
+        let acc = e.get("play").and_then(crate::etterna::score::wife_percent).unwrap_or(100.0);
+        json!({ "hits": hits, "acc": (acc * 10_000.0).round() / 10_000.0, "columns": s.live.ett_columns })
+    });
+    let play = s.live.play.as_mut().expect("just set");
+    let id = play.id.clone();
+    let mut out = vec![];
+    if let Some(time) = time {
+        if play.clock != Some((time, paused, false)) {
+            play.clock = Some((time, paused, false));
+            out.push(clock_event(&id, time, paused, false, age, rate, None));
         }
     }
     if let Some(mut stats) = stats.filter(|x| Some(x) != play.stats.as_ref()) {
@@ -627,6 +829,7 @@ async fn open(b: &Arc<Bridge>) {
             s.live.watch_url = text("watch_url");
             s.live.stream = Some(Stream { id, key, seq: 0, outbox: VecDeque::new(), sent_at: 0, failing_since: None, frames_capped: false });
             s.live.charts.clear();
+            s.live.art.clear();
             s.live.viewers = 0;
             s.live.song = None;
             resend_all(&mut s);
@@ -708,6 +911,17 @@ async fn send(b: &Arc<Bridge>, id: String, key: String, events: Vec<Value>) {
                 }
                 set_status(b, &mut s, "live", None);
                 let chart = need.filter(|md5| s.live.charts.insert(md5.clone()));
+                // the song's banner and background, each once
+                let art: Vec<(String, String)> = body.get("need_art").and_then(|n| {
+                    let md5 = n.get("md5")?.as_str()?.to_lowercase();
+                    Some(n.get("kinds")?.as_array()?.iter().filter_map(Value::as_str).filter(|k| ["banner", "background"].contains(k)).map(|k| (md5.clone(), k.to_string())).collect())
+                }).unwrap_or_default();
+                for (md5, kind) in art {
+                    if s.live.art.insert(format!("{md5}/{kind}")) {
+                        let (b, id, key) = (b.clone(), id.clone(), key.clone());
+                        tokio::spawn(async move { upload_art(&b, &id, &key, &md5, &kind).await });
+                    }
+                }
                 (chart, song_to_start(&mut s))
             }
             Ok(res) if res.status == 413 => {
@@ -753,8 +967,19 @@ async fn upload_chart(b: &Arc<Bridge>, id: &str, key: &str, md5: &str) {
         (s.caps.as_ref().and_then(direct_base), limit(&s, "max_chart_bytes", MAX_CHART_BYTES as usize) as u64)
     };
     let Some(base) = base else { return };
-    let Some(file) = crate::skin::selected_chart(b) else { return };
-    let Ok(bytes) = crate::read_capped(&file, max).await else { return };
+    let (chart, played) = {
+        let s = b.st();
+        (s.reader.ett_chart.clone().filter(|c| c.md5 == md5), s.reader.ett_played.clone().filter(|p| p.md5 == md5))
+    };
+    let bytes = match (played, chart) {
+        (Some(p), _) => p.osu.clone().into_bytes(),
+        (None, Some(c)) => c.osu.clone().into_bytes(),
+        (None, None) => {
+            let Some(file) = crate::skin::selected_chart(b) else { return };
+            let Ok(bytes) = crate::read_capped(&file, max).await else { return };
+            bytes
+        }
+    };
     if crate::replays::md5_hex(&bytes) != md5 {
         b.st().live.charts.remove(md5);
         return;
@@ -766,6 +991,48 @@ async fn upload_chart(b: &Arc<Bridge>, id: &str, key: &str, md5: &str) {
         Err(e) => {
             b.st().live.charts.remove(md5);
             log!("live: couldn't send the map: {}", crate::auth::net_message(&e));
+        }
+    }
+}
+
+const MAX_ART_BYTES: u64 = 4 << 20;
+
+// an Etterna song's banner or background, whole; none is sent as nothing, so it isn't asked again
+async fn upload_art(b: &Arc<Bridge>, id: &str, key: &str, md5: &str, kind: &str) {
+    let Some(base) = b.st().caps.as_ref().and_then(direct_base) else { return };
+    let chart = {
+        let s = b.st();
+        let played = s.reader.ett_played.as_ref().is_some_and(|p| p.md5 == md5);
+        s.reader.ett_chart.clone().filter(|c| c.md5 == md5 || played)
+    };
+    let Some(chart) = chart else {
+        b.st().live.art.remove(&format!("{md5}/{kind}"));
+        return;
+    };
+    let path = chart.path.clone();
+    let kind2 = kind.to_string();
+    let file = tokio::task::spawn_blocking(move || if kind2 == "banner" { crate::etterna::banner(&path) } else { crate::etterna::background(&path) }).await.ok().flatten();
+    let bytes = match &file {
+        Some(f) => crate::read_capped(f, MAX_ART_BYTES).await.unwrap_or_default(),
+        None => vec![],
+    };
+    let name = file.as_ref().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ty = if bytes.is_empty() {
+        "application/octet-stream"
+    } else if name.ends_with(".png") {
+        "image/png"
+    } else if name.ends_with(".bmp") {
+        "image/bmp"
+    } else {
+        "image/jpeg"
+    };
+    let req = b.client().put(format!("{base}/live/{id}/art/{md5}/{kind}")).header("authorization", format!("Live {key}")).header("content-type", ty).timeout(Duration::from_secs(30)).body(Bytes::from(bytes));
+    match req.send().await {
+        Ok(r) if r.status().is_success() => {}
+        Ok(r) => log!("live: the song's {kind} wasn't taken ({})", r.status().as_u16()),
+        Err(e) => {
+            b.st().live.art.remove(&format!("{md5}/{kind}"));
+            log!("live: couldn't send the song's {kind}: {}", crate::auth::net_message(&e));
         }
     }
 }
@@ -803,7 +1070,12 @@ async fn upload_song(b: Arc<Bridge>, id: String, key: String, play_id: String, m
 async fn send_song(b: &Arc<Bridge>, id: &str, key: &str, play_id: &str, md5: &str) -> SongEnd {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Some(base) = b.st().caps.as_ref().and_then(direct_base) else { return SongEnd::GaveUp };
-    let Some(path) = crate::practice::selected_audio(b, md5) else {
+    let etterna = {
+        let s = b.st();
+        let played = s.reader.ett_played.as_ref().is_some_and(|p| p.md5 == md5);
+        s.reader.ett_chart.clone().filter(|c| c.md5 == md5 || played).and_then(|c| c.music.clone())
+    };
+    let Some(path) = etterna.or_else(|| crate::practice::selected_audio(b, md5)) else {
         log!("live: couldn't find the song to send");
         return SongEnd::GaveUp;
     };
