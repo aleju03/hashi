@@ -673,7 +673,7 @@ dependencies = [
 [[package]]
 name = "chart-parser"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "jsmath",
 ]
@@ -681,7 +681,7 @@ dependencies = [
 [[package]]
 name = "chart-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "chart-parser",
  "dan-core",
@@ -1007,7 +1007,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1025,7 +1025,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 [[package]]
 name = "dan-calc"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "chart-pipeline",
  "dan-core",
@@ -1035,7 +1035,7 @@ dependencies = [
 [[package]]
 name = "dan-core"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "chart-parser",
  "jsmath",
@@ -2721,7 +2721,7 @@ dependencies = [
 [[package]]
 name = "jsmath"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 
 [[package]]
 name = "json-patch"
@@ -2814,7 +2814,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leoblack-estimators"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2824,7 +2824,7 @@ dependencies = [
 [[package]]
 name = "leoblack-ett"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "cc",
  "jsmath",
@@ -2834,7 +2834,7 @@ dependencies = [
 [[package]]
 name = "leoblack-interlude"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2843,7 +2843,7 @@ dependencies = [
 [[package]]
 name = "leoblack-parser"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "jsmath",
 ]
@@ -2851,7 +2851,7 @@ dependencies = [
 [[package]]
 name = "leoblack-patterns"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2860,7 +2860,7 @@ dependencies = [
 [[package]]
 name = "leoblack-rework"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2970,7 +2970,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 [[package]]
 name = "ln-skill"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "chart-parser",
  "dan-core",
@@ -3055,8 +3055,10 @@ dependencies = [
  "bytes",
  "chrono",
  "dan-calc",
+ "flate2",
  "futures-util",
  "image",
+ "leoblack-ett",
  "libloading 0.7.4",
  "lzma-rs",
  "md-5",
@@ -4277,7 +4279,7 @@ dependencies = [
 [[package]]
 name = "prism"
 version = "0.26.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=64c96457d58542f92ea50ffa8c9a95ce9fbeb717#64c96457d58542f92ea50ffa8c9a95ce9fbeb717"
+source = "git+https://github.com/aleju03/mania-hub?rev=da75e54792fa305dba8dd2653be22c511386363e#da75e54792fa305dba8dd2653be22c511386363e"
 dependencies = [
  "chart-parser",
  "dan-core",
@@ -6049,7 +6051,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",

@@ -15,7 +15,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-dan-calc = { git = "https://github.com/aleju03/mania-hub", rev = "64c96457d58542f92ea50ffa8c9a95ce9fbeb717", default-features = false, features = ["native"] }
+dan-calc = { git = "https://github.com/aleju03/mania-hub", rev = "da75e54792fa305dba8dd2653be22c511386363e", default-features = false, features = ["native"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libloading = "0.7"
@@ -37,7 +37,12 @@ tiny-skia = "0.11"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+# checks Etterna charts turned into .osu against the MSD Etterna has for them, with its own version
+leoblack-ett = { git = "https://github.com/aleju03/mania-hub", rev = "da75e54792fa305dba8dd2653be22c511386363e", default-features = false, features = ["native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

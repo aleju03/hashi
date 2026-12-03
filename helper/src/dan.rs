@@ -60,19 +60,62 @@ pub(crate) async fn at_rate(b: &Arc<Bridge>, md5: &str, rate: f64) -> (u16, Valu
     rated(b, json!({ "md5": md5, "rate": rate, "od": null }), &src.chart, None).await
 }
 
+// the chart selected in Etterna, turned into the .osu it would be, as Mania Tracker rates it
+pub(crate) async fn etterna(b: &Arc<Bridge>, chart: &str) -> (u16, Value) {
+    let _one = RUNNING.lock().await;
+    let moved = || (409, json!({ "error": "Another chart is selected now." }));
+    let Some(e) = b.st().reader.etterna.clone() else { return moved() };
+    if e.pointer("/chart/key").and_then(Value::as_str) != Some(chart) {
+        return moved();
+    }
+    let rate = crate::game::etterna_rate(&e);
+    let head = json!({ "chart": chart, "rate": rate });
+    let key = format!("ett:{chart}|{rate}");
+    if let Some(v) = kept(b, &key) {
+        return (200, v);
+    }
+    let Some(file) = e.pointer("/song/file").and_then(Value::as_str) else { return (404, json!({ "error": "Couldn't find this chart." })) };
+    let file = file.to_string();
+    let found = tokio::task::spawn_blocking(move || crate::etterna::song_file(&crate::etterna::locate()?, &file)).await.ok().flatten();
+    let Some(path) = found else { return (404, json!({ "error": "Couldn't find this chart." })) };
+    let Ok(bytes) = crate::read_capped(&path, crate::MAX_CHART_BYTES).await else { return (404, json!({ "error": "Couldn't read this chart." })) };
+    let text = String::from_utf8_lossy(&bytes);
+    let extension = path.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let osu = if extension.eq_ignore_ascii_case("osu") {
+        Some(text.into_owned())
+    } else {
+        let want = crate::etterna::chart::Wanted {
+            keys: e.pointer("/chart/keys").and_then(Value::as_u64).unwrap_or(0) as usize,
+            difficulty: crate::game::etterna_difficulty(&e).unwrap_or("Edit"),
+            meter: e.pointer("/chart/meter").and_then(Value::as_i64).unwrap_or(0),
+        };
+        crate::etterna::chart::to_osu(&text, &extension, &want)
+    };
+    let Some(osu) = osu else { return (422, json!({ "error": "Couldn't read this chart." })) };
+    rate_text(b, key, head, osu, rate, None).await
+}
+
+fn kept(b: &Bridge, key: &str) -> Option<Value> {
+    b.st().dans.done.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+}
+
 // `head` names the md5 and rate, the file has to match it
 async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<&str>) -> (u16, Value) {
     let md5 = head["md5"].as_str().unwrap_or_default().to_string();
     let rate = head["rate"].as_f64().unwrap_or(1.0);
     let key = format!("{md5}|{rate}|{}", od.unwrap_or(""));
-    if let Some((_, v)) = b.st().dans.done.iter().find(|(k, _)| *k == key) {
-        return (200, v.clone());
+    if let Some(v) = kept(b, &key) {
+        return (200, v);
     }
     let Ok(bytes) = crate::read_capped(path, crate::MAX_CHART_BYTES).await else { return (404, json!({ "error": "Couldn't read this map." })) };
     if crate::replays::md5_hex(&bytes) != md5 {
         return (409, json!({ "error": "The map changed." }));
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
+    rate_text(b, key, head, text, rate, od).await
+}
+
+async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate: f64, od: Option<&str>) -> (u16, Value) {
     let od = match od {
         Some("HR") => Some(dan_calc::PlayedOd::Hr),
         Some("EZ") => Some(dan_calc::PlayedOd::Ez),
@@ -88,11 +131,18 @@ async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<
         Some(dan_calc::Family::Ln) => e.rice.as_ref(),
         None => None,
     };
-    let msd = e.msd.as_ref().and_then(|m| m.iter().find(|(k, _)| k == "Overall")).map(|(_, v)| *v).filter(|v| v.is_finite() && *v > 0.0);
+    let value = |name: &str| e.msd.as_ref().and_then(|m| m.iter().find(|(k, _)| k == name)).map(|(_, v)| *v).filter(|v| v.is_finite() && *v > 0.0);
+    // as the site: an LN chart's headline is the higher of Overall and LN, since Overall never sees a tail
+    let ln = value("LN").filter(|_| e.primary.as_ref().is_some_and(|d| d.family == dan_calc::Family::Ln));
+    let (msd, msd_ln) = match (value("Overall"), ln) {
+        (overall, Some(ln)) if overall.is_none_or(|o| ln > o) => (Some(ln), true),
+        (overall, _) => (overall, false),
+    };
     let mut v = head;
     v["dan"] = e.primary.as_ref().map(dan).into();
     v["other"] = other.map(dan).into();
     v["msd"] = msd.into();
+    v["msdLn"] = msd_ln.into();
     let mut s = b.st();
     s.dans.done.push_front((key, v.clone()));
     s.dans.done.truncate(KEEP);
