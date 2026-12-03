@@ -1213,6 +1213,10 @@ fn signed(x: f64) -> String {
 pub(crate) async fn for_play(b: &std::sync::Arc<crate::Bridge>, id: &str) -> (u16, Value) {
     let item = b.st().queue.items.iter().find(|i| i.id == id).cloned();
     let Some(item) = item else { return (404, json!({ "error": "That play isn't here anymore." })) };
+    // judged here by osu!'s rules, which an Etterna play wasn't played to
+    if item.play.etterna.is_some() {
+        return (422, json!({ "error": "Not for Etterna plays yet." }));
+    }
     let (Some(replay), Some(chart)) = (&item.replay, &item.chart) else {
         return (404, json!({ "error": "This play has no replay to read." }));
     };

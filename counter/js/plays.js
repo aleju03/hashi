@@ -282,34 +282,39 @@ function drawnBadges(data) {
   }));
 }
 
-// Mania Tracker rates 6K to 8K with its own Prism, every other keymode with MinaCalc's MSD
-function ratingName(keys) {
+// Mania Tracker rates 6K to 8K with its own Prism, every other keymode with MinaCalc's MSD. on an
+// LN chart the number shown can be its LN rating instead, which Overall doesn't see
+function ratingName(keys, ln) {
   const k = Math.round(Number(keys));
-  return k >= 6 && k <= 8 ? "Prism" : "MSD";
+  return `${ln ? "LN " : ""}${k >= 6 && k <= 8 ? "Prism" : "MSD"}`;
 }
 
 // the map selected in osu!, with its MSD and dan worked out here at its rate
 let picked = null;
 let pickedTimer = 0;
-const pickedKey = (m) => `${m.md5}|${m.rate ?? 1}|${m.od ?? ""}|${(m.mods ?? []).join(",")}`;
+const pickedKey = (m) => m.ett ? `ett:${m.chart}|${m.rate ?? 1}` : `${m.md5}|${m.rate ?? 1}|${m.od ?? ""}|${(m.mods ?? []).join(",")}`;
+
+// the map at song select: osu!'s, or the Etterna chart while Etterna is the game
+const shownMap = () => (etternaShown(snapshot.reader) ? etternaMap() : snapshot.reader.map);
 
 async function loadPicked(key) {
   let data = null;
   let moved = false;
   try {
-    const res = await fetch(`${BRIDGE}/dan/selected?md5=${picked?.md5}`);
+    const res = await fetch(`${BRIDGE}${picked?.url}`);
     if (res.ok) data = await res.json();
     moved = res.status === 409;
   } catch {}
   // osu! has moved on and a new key brings its own load. any other failure shows nothing, not the last map's
   if (picked?.key !== key || moved) return;
-  const map = snapshot.reader.map;
+  const map = shownMap();
+  if (!map) return;
   if (!data) {
     picked.data = { keys: map.keys };
     render();
     return;
   }
-  if (pickedKey({ ...map, md5: data.md5, rate: data.rate, od: data.od }) !== key) return;
+  if (pickedKey({ ...map, ...data }) !== key) return;
   data.keys = map.keys;
   await drawnBadges(data);
   if (picked?.key !== key) return;
@@ -318,14 +323,15 @@ async function loadPicked(key) {
 }
 
 function pickedMap() {
-  const map = snapshot.reader.map;
+  const map = shownMap();
   if (!map) {
     picked = null;
     return null;
   }
   const key = pickedKey(map);
   if (picked?.key !== key) {
-    picked = { key, md5: map.md5, data: null, last: picked?.data ?? picked?.last ?? null };
+    const url = map.ett ? `/dan/etterna?chart=${encodeURIComponent(map.chart)}` : `/dan/selected?md5=${map.md5}`;
+    picked = { key, url, data: null, last: picked?.data ?? picked?.last ?? null };
     clearTimeout(pickedTimer);
     pickedTimer = setTimeout(() => loadPicked(key), 150);
   }
@@ -342,7 +348,7 @@ function pickedMap() {
         el("span", {}, diffName(map.keys, map.version)),
         !d
           ? el("span", { class: "msd" }, el("b", { class: "wait" }), ` ${ratingName(map.keys)}`)
-          : d.msd != null && el("span", { class: "msd" }, el("b", {}, d.msd.toFixed(2)), ` ${ratingName(map.keys)}${d.rate === 1 ? "" : ` at ${d.rate}x`}`))),
+          : d.msd != null && el("span", { class: "msd" }, el("b", {}, d.msd.toFixed(2)), ` ${ratingName(map.keys, d.msdLn)}${d.rate === 1 ? "" : ` at ${d.rate}x`}`))),
     showDans && el("div", { class: "dans" }, dans.map((x) => danBadge(x, d.keys))));
 }
 

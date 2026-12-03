@@ -193,6 +193,9 @@ pub struct Play {
     pub accuracy: Value,
     #[serde(default)]
     pub result_created_at: Value,
+    // an Etterna play's own facts, sent beside it: rate, chart and score keys, Wife%, judge
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etterna: Option<Value>,
 }
 
 impl Play {

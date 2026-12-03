@@ -308,6 +308,9 @@ fn manifest(item: &Item) -> Value {
     if let Some(at) = replay.and_then(|r| r.played_at.clone()) {
         m["observed"] = json!({ "finished_at": at });
     }
+    if let Some(e) = &item.play.etterna {
+        m["etterna"] = e.clone();
+    }
     m
 }
 
@@ -561,6 +564,13 @@ fn handle_error(b: &Arc<Bridge>, item: &mut Item, res: &Resp, body: &Value, stag
         retry_later(item, &message, retry_after_ms);
         return Ok(None);
     }
+    // kept until the site takes Etterna plays, tried again now and then
+    if code == "unsupported_game_client" && item.play.client.as_deref() == Some("etterna") {
+        item.phase = "held".into();
+        item.error = ItemError::new(&code, "Mania Tracker doesn't take Etterna plays yet. Kept here until it does.");
+        item.next_attempt_at = now_ms() + 6 * 3_600_000;
+        return Ok(None);
+    }
     // digest_mismatch, not_mania, payload_too_large etc, permanent
     item.phase = "failed".into();
     let shown = if code == "unsupported_game_client" { "Mania Tracker doesn't take lazer plays from the app yet.".to_string() } else { message.clone() };
@@ -624,6 +634,7 @@ pub(crate) fn public_item(item: &Item, origin: &str, username: Option<&str>) -> 
             "submissionId": r.get("submission_id"),
             "error": r.get("error").cloned().unwrap_or(Value::Null),
         })),
+        // an Etterna play's chart is its .sm, which names no background the way a .osu does
         "cover": item.play.cover.is_some() || (item.chart.as_ref().is_some_and(|c| c.source.is_some()) && !item.play.is_lazer()),
         "chartNeeded": item.chart_needed,
         "chartSent": item.chart_sent,
@@ -631,7 +642,7 @@ pub(crate) fn public_item(item: &Item, origin: &str, username: Option<&str>) -> 
         "url": r.and_then(|r| play_url(r, origin, username)),
         "rating": r.map(rating).unwrap_or(Value::Null),
         "md5": item.play.beatmap_md5,
-        "analysis": item.replay.is_some() && item.chart.is_some(),
+        "analysis": item.replay.is_some() && item.chart.is_some() && item.play.etterna.is_none(),
         "rank": r.filter(|r| state_of(r) == "accepted").map(crate::leaderboard::rank).unwrap_or(Value::Null),
         "live": item.live,
         // the site needed the map and put the play on no board: it has none for this map

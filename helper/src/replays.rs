@@ -483,7 +483,7 @@ fn cached_md5(file: &Path, st: &std::fs::Metadata, index: &mut HashMap<String, C
 }
 
 // keep a copy so retries send the exact same bytes
-async fn keep_blob(b: &Bridge, bytes: &[u8]) -> Result<Blob, String> {
+pub(crate) async fn keep_blob(b: &Bridge, bytes: &[u8]) -> Result<Blob, String> {
     let digest = sha256_hex(bytes);
     let file = b.env.blob_dir.join(&digest);
     crate::create_private_dir(&b.env.blob_dir).await.map_err(|e| e.to_string())?;
@@ -569,6 +569,10 @@ fn lazer_cover(b: &Arc<Bridge>, cover: &Cover) -> Option<PathBuf> {
 pub(crate) async fn cover_file(b: &Arc<Bridge>, item: &Item) -> Option<PathBuf> {
     if let Some(cover) = item.play.cover.as_ref().filter(|c| c.lazer == Some(true)) {
         return lazer_cover(b, cover);
+    }
+    if item.play.etterna.is_some() {
+        let chart = PathBuf::from(item.play.chart_file.clone()?);
+        return tokio::task::spawn_blocking(move || crate::etterna::background(&chart)).await.ok().flatten();
     }
     let songs = &b.songs_dir();
     let mut tries: Vec<PathBuf> = vec![];
