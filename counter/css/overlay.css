@@ -143,8 +143,8 @@
   background: var(--art) center top / cover;
   opacity: calc(var(--see) * 0.5);
   transition: opacity 300ms;
-  -webkit-mask-image: linear-gradient(rgb(0 0 0 / 0.9), transparent 75%);
-  mask-image: linear-gradient(rgb(0 0 0 / 0.9), transparent 75%);
+  -webkit-mask-image: linear-gradient(rgb(0 0 0 / 0.9), transparent);
+  mask-image: linear-gradient(rgb(0 0 0 / 0.9), transparent);
 }
 
 /* mid-song the numbers are what's read, over half as much art */
