@@ -54,7 +54,7 @@ fn redirect(to: &str) -> Response<Body> {
     Response::builder().status(StatusCode::FOUND).header(header::LOCATION, to).body(Body::empty()).unwrap()
 }
 
-fn stream(first: Option<String>, mut rx: broadcast::Receiver<Arc<str>>, b: Option<Arc<Bridge>>) -> Response<Body> {
+fn stream(first: Option<String>, mut rx: broadcast::Receiver<Arc<str>>, mut live: Option<broadcast::Receiver<Arc<str>>>, b: Option<Arc<Bridge>>) -> Response<Body> {
     let body = async_stream::stream! {
         if let Some(first) = first {
             yield Ok::<Bytes, Infallible>(Bytes::from(first));
@@ -70,6 +70,12 @@ fn stream(first: Option<String>, mut rx: broadcast::Receiver<Arc<str>>, b: Optio
                         yield Ok(Bytes::from(format!("data: {}\n\n", b.snapshot())));
                     },
                     Err(broadcast::error::RecvError::Closed) => break,
+                },
+                m = async { match live.as_mut() { Some(l) => l.recv().await, None => std::future::pending().await } } => match m {
+                    Ok(text) => yield Ok(Bytes::from(text.to_string())),
+                    // the next one says all of it again
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => live = None,
                 },
                 _ = ping.tick() => yield Ok(Bytes::from_static(b": ping\n\n")),
             }
@@ -386,7 +392,9 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         }
         if path == "/events" {
             let first = format!("retry: 2000\ndata: {}\n\n", b.snapshot());
-            return stream(Some(first), b.events.subscribe(), Some(b.clone()));
+            // ?live=1: the page shows a play's accuracy as it goes
+            let live = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "live=1")).then(|| b.live_events.subscribe());
+            return stream(Some(first), b.events.subscribe(), live, Some(b.clone()));
         }
         return empty(404);
     }

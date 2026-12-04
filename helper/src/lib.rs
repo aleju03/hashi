@@ -351,6 +351,7 @@ pub struct Bridge {
     session_id: String,
     session_started_at: String,
     events: broadcast::Sender<Arc<str>>,
+    live_events: broadcast::Sender<Arc<str>>,
     broadcast_pending: AtomicBool,
     wake_gen: AtomicU64,
     queue_write: tokio::sync::Mutex<()>,
@@ -385,6 +386,17 @@ impl Bridge {
             let data = format!("data: {}\n\n", b.snapshot());
             let _ = b.events.send(data.into());
         });
+    }
+
+    // a play's accuracy as it goes, to the pages that asked for it and no others: it changes a few
+    // times a second, and in a snapshot every page would draw itself again each time
+    pub(crate) fn broadcast_live(&self, etterna: bool, live: &Option<Value>) {
+        if self.live_events.receiver_count() > 0 {
+            let _ = self.live_events.send(format!("event: live
+data: {}
+
+", json!({ "etterna": etterna, "live": live })).into());
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Value {
@@ -847,6 +859,7 @@ pub async fn start(opts: Options) -> Result<Arc<Bridge>, String> {
         session_id: uuid::Uuid::new_v4().to_string(),
         session_started_at: iso_now(),
         events: broadcast::channel(64).0,
+        live_events: broadcast::channel(16).0,
         broadcast_pending: AtomicBool::new(false),
         wake_gen: AtomicU64::new(0),
         queue_write: tokio::sync::Mutex::new(()),

@@ -327,14 +327,28 @@ function showTitlebar() {
   addEventListener("focus", () => document.documentElement.classList.remove("inactive"));
 }
 
+// an overlay showing a play's accuracy as it goes asks for it. no other page is told, or it would draw
+// itself again a few times a second for something it doesn't show
+let events = null;
+let eventsLive = false;
+
 function listen() {
-  const events = new EventSource(`${BRIDGE}/events`);
+  events?.close();
+  eventsLive = ovWantsLive();
+  events = new EventSource(`${BRIDGE}/events${eventsLive ? "?live=1" : ""}`);
   events.onmessage = (ev) => {
     snapshot = JSON.parse(ev.data);
     helperDown = false;
     showTitlebar();
     render();
   };
+  events.addEventListener("live", (ev) => {
+    if (!snapshot) return;
+    const { etterna, live } = JSON.parse(ev.data);
+    if (!etterna) snapshot.reader.live = live;
+    else if (snapshot.reader.etterna) snapshot.reader.etterna.live = live;
+    render();
+  });
   events.addEventListener("reload", () => location.reload());
   events.addEventListener("skin-player", (ev) => skinPlayerNews(JSON.parse(ev.data)));
   events.onerror = () => {

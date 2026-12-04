@@ -89,9 +89,12 @@ function overlayButton() {
   return el("button", { class: "overlay-go", title: "Overlay mode", onclick: () => windowAction("overlay/on") }, icon(PIP));
 }
 
+const ovWantsLive = () => OVERLAY && ov.set.live && (!STREAM || ov.set.view === "now");
+
 function ovSave(change = () => {}) {
   change(ov.set);
   if (!STREAM) store(OV_KEY, ov.set);
+  if (ovWantsLive() !== eventsLive) listen();
   render();
 }
 

@@ -883,6 +883,7 @@ pub(crate) mod tests {
             session_id: "test-session".into(),
             session_started_at: iso_now(),
             events: tokio::sync::broadcast::channel(64).0,
+            live_events: tokio::sync::broadcast::channel(16).0,
             broadcast_pending: AtomicBool::new(false),
             wake_gen: std::sync::atomic::AtomicU64::new(0),
             queue_write: tokio::sync::Mutex::new(()),

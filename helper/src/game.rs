@@ -80,6 +80,8 @@ pub(crate) struct ReaderState {
     // the play's accuracy so far by column, finger and hand
     live: Option<Value>,
     live_sent_at: i64,
+    // changed since it was last sent
+    live_unsent: bool,
     pub lazer_files_dir: PathBuf,
     // stable's folder and its Songs, wherever it's installed
     pub stable_dirs: Option<(PathBuf, PathBuf)>,
@@ -133,6 +135,7 @@ impl ReaderState {
             ett_read_at: 0,
             live: None,
             live_sent_at: 0,
+            live_unsent: false,
             lazer_files_dir,
             stable_dirs: None,
             skin: None,
@@ -314,52 +317,47 @@ fn convert_selected(e: &Value) -> Option<EttChart> {
 pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
     let reset = ev.get("reset").and_then(Value::as_bool) == Some(true);
     let scale = if reset { crate::etterna::locate().and_then(|r| crate::etterna::score::judge_scale(&r)).unwrap_or(1.0) } else { 1.0 };
-    let send = {
-        let mut s = b.st();
-        let settings = s.config.settings.clone();
-        let t = &mut s.reader;
-        let keys = t.etterna.as_ref().and_then(|e| e.pointer("/chart/keys")).and_then(Value::as_u64).unwrap_or(0) as usize;
-        if !(1..=18).contains(&keys) {
-            return;
-        }
-        if reset || t.ett_lanes.as_ref().is_none_or(|l| l.columns.len() != keys) {
-            t.ett_lanes = Some(EttLanes { scale, columns: vec![EttLane::default(); keys] });
-        }
-        let lanes = t.ett_lanes.as_mut().expect("set above");
-        for j in ev.get("judged").and_then(Value::as_array).into_iter().flatten() {
-            let Some(c) = j.get(1).and_then(Value::as_u64).and_then(|c| lanes.columns.get_mut(c as usize)) else { continue };
-            let offset = j.get(2).and_then(Value::as_f64);
-            c.points += offset.map_or(crate::etterna::score::WIFE3_MISS, |ms| crate::etterna::score::wife3(ms, lanes.scale));
-            c.counts[ett_judgement(offset, lanes.scale)] += 1;
-            c.taps += 1;
-        }
-        let live = ett_lanes_shown(lanes, settings.as_ref());
-        let columns: Vec<[u32; 6]> = lanes.columns.iter().map(|c| c.counts).collect();
-        let changed = t.ett_live != live;
-        let due = changed && (reset || now_ms() - t.live_sent_at >= LIVE_EVERY_MS);
-        t.ett_live = live;
-        if due {
-            t.live_sent_at = now_ms();
-        }
-        let judge = reset.then(|| crate::etterna::score::judge_of(scale)).flatten();
-        crate::live::on_etterna_events(&mut s, ev, columns, judge);
-        if reset {
-            s.reader.ett_played = None;
-        }
-        if let (Some(notes), Some(chart)) = (ev.get("notes").cloned(), s.reader.ett_chart.clone()) {
-            let b2 = b.clone();
-            b.spawn(async move {
-                let Ok(Some(p)) = tokio::task::spawn_blocking(move || played(&chart, &notes)).await else { return };
-                let mut s = b2.st();
-                if s.reader.ett_chart.as_ref().is_some_and(|c| c.key == p.key) {
-                    s.reader.ett_played = Some(Arc::new(p));
-                }
-            });
-        }
-        due
-    };
-    if send {
-        b.broadcast();
+    let mut s = b.st();
+    let settings = s.config.settings.clone();
+    let t = &mut s.reader;
+    let keys = t.etterna.as_ref().and_then(|e| e.pointer("/chart/keys")).and_then(Value::as_u64).unwrap_or(0) as usize;
+    if !(1..=18).contains(&keys) {
+        return;
+    }
+    if reset || t.ett_lanes.as_ref().is_none_or(|l| l.columns.len() != keys) {
+        t.ett_lanes = Some(EttLanes { scale, columns: vec![EttLane::default(); keys] });
+    }
+    let lanes = t.ett_lanes.as_mut().expect("set above");
+    for j in ev.get("judged").and_then(Value::as_array).into_iter().flatten() {
+        let Some(c) = j.get(1).and_then(Value::as_u64).and_then(|c| lanes.columns.get_mut(c as usize)) else { continue };
+        let offset = j.get(2).and_then(Value::as_f64);
+        c.points += offset.map_or(crate::etterna::score::WIFE3_MISS, |ms| crate::etterna::score::wife3(ms, lanes.scale));
+        c.counts[ett_judgement(offset, lanes.scale)] += 1;
+        c.taps += 1;
+    }
+    let live = ett_lanes_shown(lanes, settings.as_ref());
+    let columns: Vec<[u32; 6]> = lanes.columns.iter().map(|c| c.counts).collect();
+    t.live_unsent |= t.ett_live != live;
+    t.ett_live = live;
+    if t.live_unsent && (reset || now_ms() - t.live_sent_at >= LIVE_EVERY_MS) {
+        t.live_sent_at = now_ms();
+        t.live_unsent = false;
+        b.broadcast_live(true, &t.ett_live);
+    }
+    let judge = reset.then(|| crate::etterna::score::judge_of(scale)).flatten();
+    crate::live::on_etterna_events(&mut s, ev, columns, judge);
+    if reset {
+        s.reader.ett_played = None;
+    }
+    if let (Some(notes), Some(chart)) = (ev.get("notes").cloned(), s.reader.ett_chart.clone()) {
+        let b2 = b.clone();
+        b.spawn(async move {
+            let Ok(Some(p)) = tokio::task::spawn_blocking(move || played(&chart, &notes)).await else { return };
+            let mut s = b2.st();
+            if s.reader.ett_chart.as_ref().is_some_and(|c| c.key == p.key) {
+                s.reader.ett_played = Some(Arc::new(p));
+            }
+        });
     }
 }
 
@@ -683,11 +681,17 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
 
         // a few times a second is enough to watch, each one redraws the page
         if t.live != live {
-            if live.is_none() || t.live.is_none() || now_ms() - t.live_sent_at >= LIVE_EVERY_MS {
-                t.live_sent_at = now_ms();
-                b.broadcast();
-            }
+            let edge = live.is_none() || t.live.is_none();
             t.live = live.clone();
+            t.live_unsent = true;
+            if edge {
+                t.live_sent_at = 0;
+            }
+        }
+        if t.live_unsent && now_ms() - t.live_sent_at >= LIVE_EVERY_MS {
+            t.live_sent_at = now_ms();
+            t.live_unsent = false;
+            b.broadcast_live(false, &t.live);
         }
 
         let map = selected_map(&raw);
@@ -1078,6 +1082,36 @@ mod tests {
         let n = b.st().queue.items.len();
         std::fs::remove_dir_all(dir).ok();
         n
+    }
+
+    // in a snapshot, each one would have every open page draw itself again
+    #[tokio::test]
+    async fn live_accuracy_goes_only_to_the_pages_that_asked() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        let mut all = b.events.subscribe();
+        let mut asked = b.live_events.subscribe();
+        let judged = |n: u32| {
+            let mut f = frame("lazer", "play", 1_000.0);
+            f["play"]["columns"] = json!([[n, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]);
+            f
+        };
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(super::LIVE_EVERY_MS as u64 + 100));
+        super::on_frame(&b, judged(1));
+        settle().await;
+        // the play starting is a snapshot's to tell
+        while all.try_recv().is_ok() {}
+        // too soon after the last to be sent, so it waits for a later frame
+        super::on_frame(&b, judged(2));
+        settle().await;
+        super::on_frame(&b, judged(2));
+        settle().await;
+        assert!(all.try_recv().is_err());
+        let sent: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|m| m.starts_with("event: live
+data: ")));
+        assert!(sent[0].contains("\"judged\":1") && sent[1].contains("\"judged\":2"));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
