@@ -29,7 +29,7 @@ const OV_ROWS = [[5, "5"], [8, "8"], [10, "10"], [15, "15"]];
 const OV_FRESH_MS = 3 * 60_000;
 
 // what a stream link can say, and what it means when it doesn't
-const STREAM_DEFAULTS = { view: "now", bg: 85, art: 1, playing: "show", rows: 8, live: 1 };
+const STREAM_DEFAULTS = { view: "now", bg: 85, art: 1, playing: "show", rows: 8, live: 1, last: 1 };
 
 function streamSettings() {
   const q = new URLSearchParams(location.search);
@@ -44,6 +44,7 @@ function streamSettings() {
     playing: OV_PLAYING.some(([k]) => k === q.get("playing")) ? q.get("playing") : STREAM_DEFAULTS.playing,
     rows: Math.round(num("rows", ...OV_ROWS_RANGE)),
     live: num("live", 0, 1) === 1,
+    last: num("last", 0, 1) === 1,
   };
 }
 
@@ -224,7 +225,7 @@ function ovNow(map) {
   const empty = ett ? "Pick a chart in Etterna to see it here." : snapshot.reader.osu ? "Select a mania map in osu! to see it here." : "Open osu! to see your map here.";
   return [
     map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty),
-    live ? ovLive(live) : !STREAM && !ov.set.last ? null : fresh ? ovResult(last, map)
+    live ? ovLive(live) : !ov.set.last ? null : fresh ? ovResult(last, map)
       : last && !playing && (!STREAM && ov.lastOpen === last.id ? ovResult(last, map, true) : ovLast(last)),
   ];
 }
@@ -362,7 +363,7 @@ function overlayCard() {
   const view = ov.open ? "settings" : ov.set.view === "board" && snapshot.connection.username ? "board" : "now";
   const playing = ovPlaying();
   // on stream, nothing at all rather than a card saying there's nothing
-  const empty = STREAM && (view === "board" ? !map : !map && !(ovFresh(snapshot.plays[0]) && !playing));
+  const empty = STREAM && (view === "board" ? !map : !map && !(ov.set.last && ovFresh(snapshot.plays[0]) && !playing));
   card.className = `ov view-${view}${!STREAM && view === "now" && ov.layout.side ? " side" : ""}${!STREAM && view === "now" && ov.layout.stack ? " stack" : ""}${playing ? ` playing ${ov.set.playing}` : ""}${ov.set.see < OV_THIN_SEE ? " thin" : ""}${empty ? " empty" : ""}${ov.set.status || ov.open ? "" : " quiet"}${card.classList.contains("flash") ? " flash" : ""}`;
   card.style.setProperty("--see", ov.set.see / 100);
   if (art) card.style.setProperty("--art", `url("${art}")`);
@@ -734,6 +735,7 @@ function streamSection() {
     row("Map art", null, switchButton(!!p.art, "Map art", () => setStream((x) => (x.art = x.art ? 0 : 1)))),
     row("While playing", null, segs(OV_PLAYING, p.playing, (v) => setStream((x) => (x.playing = v)), "While playing")),
     p.view === "now" && row("Live accuracy", "Each hand's and column's accuracy during a play.", switchButton(!!p.live, "Live accuracy", () => setStream((x) => (x.live = x.live ? 0 : 1)))),
+    p.view === "now" && row("Last play", null, switchButton(!!p.last, "Last play", () => setStream((x) => (x.last = x.last ? 0 : 1)))),
     el("div", { class: "setting stream-link" },
       el("div", { class: "text" },
         el("span", { class: "title" }, "Link"),
