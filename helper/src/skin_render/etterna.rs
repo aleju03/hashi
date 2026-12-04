@@ -228,7 +228,12 @@ impl Lua {
 // as the middle of the body
 fn end_rows(tex: &Texture) -> f64 {
     let px = &tex.pixmap;
-    let solid = |y: u32| (0..px.width()).filter(|&x| px.pixel(x, y).is_some_and(|c| c.alpha() > 8)).count();
+    let at = |x: u32, y: u32| px.pixel(x, y).map(|c| [c.red(), c.green(), c.blue(), c.alpha()]);
+    let alike = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 12);
+    // some skins paint the end over the stage's colour and leave nothing clear: a top row all one
+    // solid colour is that backdrop, and counts as clear wherever it is
+    let backdrop = at(0, 0).filter(|&c| c[3] == 255 && (0..px.width()).all(|x| at(x, 0).is_some_and(|o| alike(o, c))));
+    let solid = |y: u32| (0..px.width()).filter(|&x| at(x, y).is_some_and(|c| c[3] > 8 && !backdrop.is_some_and(|b| alike(c, b)))).count();
     let middle = solid(px.height() / 2);
     if middle == 0 {
         return 0.0;
@@ -966,6 +971,28 @@ mod tests {
         assert!((plain - moved).abs() > 1.0, "{plain} {moved}");
         assert!(listing() == before);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // a round end painted over black, with nothing see-through, is found as one cut out of clear art is
+    #[test]
+    fn an_end_painted_over_a_backdrop_is_found() {
+        let art = |clear: bool| {
+            let mut px = tiny_skia::Pixmap::new(20, 200).unwrap();
+            let backdrop = if clear { tiny_skia::Color::TRANSPARENT } else { tiny_skia::Color::BLACK };
+            px.fill(backdrop);
+            let body = tiny_skia::PremultipliedColorU8::from_rgba(0x37, 0x39, 0x44, 255).unwrap();
+            let width = px.width() as usize;
+            // a gap of 30 rows, then an end that widens over 10 to a body two pixels in from each side
+            for y in 30..200usize {
+                let inset = 2 + 10usize.saturating_sub(y - 30).min(8);
+                for x in inset..width - inset {
+                    px.pixels_mut()[y * width + x] = body;
+                }
+            }
+            super::Texture::new(px)
+        };
+        assert_eq!(super::end_rows(&art(true)), 40.0);
+        assert_eq!(super::end_rows(&art(false)), 40.0);
     }
 
     // an edit made for osu! is in what Etterna gets, as it's in what the game draws
