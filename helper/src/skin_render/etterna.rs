@@ -776,7 +776,10 @@ local function apply_pending(dir)
         po:Reverse(up and 0 or 1)
         po:Mini(2 - s.receptor_size / 50)
     end
-    if playerConfig then
+    -- the places, sizes and judgements are worked out for Rebirth's tables: another theme's, even
+    -- one with the same names, is left as it is, as it is with Etterna closed
+    local rebirth = THEME:GetCurThemeName() == "Rebirth"
+    if rebirth and playerConfig then
         local data = playerConfig:get_data()
         data.ReceptorSize = s.receptor_size
         for mode, v in pairs(s.modes) do
@@ -793,7 +796,7 @@ local function apply_pending(dir)
             for k, n in pairs(s.modes[mode].size) do MovableValues[k] = n end
         end
     end
-    if assetsConfig and s.judgment then
+    if rebirth and assetsConfig and s.judgment then
         local guid = PROFILEMAN:GetProfile(PLAYER_1):GetGUID()
         assetsConfig:get_data().judgment[guid] = s.judgment
         assetsConfig:set_dirty()
