@@ -110,6 +110,8 @@
 
 .ov {
   --see: 1;
+  /* its width comes from the window, and the art sizes itself by it */
+  container-type: inline-size;
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -134,12 +136,20 @@
 .ov-art {
   position: absolute;
   inset: 0 0 auto;
-  aspect-ratio: 16 / 9;
+  /* the art's own shape across the card, no taller than the card, so a short wide one still fades
+     out under what it shows */
+  height: min(100%, 56.25cqw);
   z-index: -1;
-  background: var(--art) center / cover;
+  background: var(--art) center top / cover;
   opacity: calc(var(--see) * 0.5);
+  transition: opacity 300ms;
   -webkit-mask-image: linear-gradient(rgb(0 0 0 / 0.9), transparent 75%);
   mask-image: linear-gradient(rgb(0 0 0 / 0.9), transparent 75%);
+}
+
+/* mid-song the numbers are what's read, over half as much art */
+.ov.playing .ov-art {
+  opacity: calc(var(--see) * 0.25);
 }
 
 /* a play coming in */
