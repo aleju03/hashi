@@ -31,12 +31,12 @@ struct Library {
 static LIBRARY: Mutex<Option<(String, Arc<Library>)>> = Mutex::new(None);
 
 fn library(dir: &Path, at: &str) -> Arc<Library> {
-    let key = format!("{}\n{at}", dir.display());
+    let key = format!("{}\n{at}\n{}", dir.display(), crate::skin::for_etterna());
     let mut held = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, lib)) = held.as_ref().filter(|(k, _)| *k == key) {
         return lib.clone();
     }
-    let lib = Arc::new(Library { skin: Skin::open(dir), thumbs: Mutex::default(), rims: Mutex::default() });
+    let lib = Arc::new(Library { skin: super::open(dir), thumbs: Mutex::default(), rims: Mutex::default() });
     *held = Some((key, lib.clone()));
     lib
 }

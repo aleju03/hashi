@@ -249,6 +249,8 @@ pub(super) struct Skin {
     cache: Mutex<HashMap<String, Option<Arc<Loaded>>>>,
     // in a stable install's Skins folder, where stable draws it whatever lazer left in it
     in_stable: bool,
+    // read as the game draws it now, with what was changed here in it
+    drawn: bool,
 }
 
 // `dir` is <osu!>/Skins/<skin>, next to stable's exe. A skin exported from lazer keeps lazer's files,
@@ -329,7 +331,12 @@ impl Skin {
             }
         }
         let ini = ini.map(|(_, path)| path.clone());
-        Skin { ini, files, order, cache: Mutex::default(), in_stable: in_stable(dir) }
+        Skin { ini, files, order, cache: Mutex::default(), in_stable: in_stable(dir), drawn: false }
+    }
+
+    // for Etterna, which is given what the game shows: an edit made here for osu! is in it too
+    pub fn open_as_drawn(dir: &Path) -> Self {
+        Skin { drawn: true, ..Self::open(dir) }
     }
 
     // where skin.ini's references start from
@@ -362,11 +369,12 @@ impl Skin {
     }
 
     // the original's, once Hashi has changed it: edits always start from the skin as it was, and
-    // applying them replaces what was applied before rather than going on top of it
+    // applying them replaces what was applied before rather than going on top of it. open_as_drawn takes
+    // the changed one
     pub(super) fn ini(&self) -> Option<String> {
         let path = self.ini.as_ref()?;
         let backup = super::write::backup_of(path);
-        let bytes = std::fs::read(if backup.is_file() { &backup } else { path }).ok()?;
+        let bytes = std::fs::read(if backup.is_file() && !self.drawn { &backup } else { path }).ok()?;
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -1018,10 +1026,6 @@ pub(super) fn ini_path(dir: &Path) -> Option<PathBuf> {
     Skin::open(dir).ini
 }
 
-pub(super) fn import(dir: &Path, keys: usize) -> Result<(Settings, Profile), String> {
-    import_from(&Skin::open(dir), keys)
-}
-
 pub(super) fn import_from(skin: &Skin, keys: usize) -> Result<(Settings, Profile), String> {
     let text = skin.ini().ok_or("No skin.ini was found in this skin.")?;
     let parsed = ini::parse(&text);
@@ -1111,7 +1115,7 @@ mod tests {
         std::fs::write(root.join("osu!").join("osu!.exe"), b"").unwrap();
         let elsewhere = root.join("lazer skins").join("exported");
         lazer_skin(&elsewhere);
-        let bodies = |dir: &Path| super::import(dir, 4).unwrap().1.lazer_bodies;
+        let bodies = |dir: &Path| super::import_from(&super::Skin::open(dir), 4).unwrap().1.lazer_bodies;
         assert!(!bodies(&stable));
         assert!(bodies(&elsewhere));
         let _ = std::fs::remove_dir_all(&root);

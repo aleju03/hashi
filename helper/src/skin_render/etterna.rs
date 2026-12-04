@@ -56,7 +56,7 @@ pub(crate) fn convert(skin: &Path, etterna: &Path, name: &str, edits: &std::coll
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
 
-    let opened = load::Skin::open(skin);
+    let opened = load::Skin::open_as_drawn(skin);
     let sources: edit::Sources = Default::default();
     let import = |keys: usize| -> Result<(load::Settings, Profile), String> {
         let (settings, own) = load::import_from(&opened, keys)?;
@@ -965,6 +965,26 @@ mod tests {
         let moved = y(&[(4, r#"{"hitPosition":300}"#.to_string())].into());
         assert!((plain - moved).abs() > 1.0, "{plain} {moved}");
         assert!(listing() == before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // an edit made for osu! is in what Etterna gets, as it's in what the game draws
+    #[test]
+    fn the_skin_is_taken_as_the_game_draws_it() {
+        let root = std::env::temp_dir().join(format!("hashi-ett-drawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (skin, etterna) = (root.join("skin"), root.join("etterna"));
+        std::fs::create_dir_all(&skin).unwrap();
+        std::fs::create_dir_all(&etterna).unwrap();
+        let ini = |hit: u32| format!("[General]\nName: t\n\n[Mania]\nKeys: 4\nHitPosition: {hit}\n");
+        let y = || super::convert(&skin, &etterna, "t", &Default::default(), None).unwrap().layouts.iter().find(|l| l.keys == 4).unwrap().notefield_y;
+        std::fs::write(skin.join("skin.ini"), ini(400)).unwrap();
+        let before = y();
+        std::fs::write(skin.join("skin.ini"), ini(300)).unwrap();
+        let edited = y();
+        assert!((before - edited).abs() > 1.0, "{before} {edited}");
+        std::fs::write(skin.join("skin.ini.hashi-backup"), ini(400)).unwrap();
+        assert_eq!(y(), edited);
         let _ = std::fs::remove_dir_all(&root);
     }
 

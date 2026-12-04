@@ -55,12 +55,21 @@ const PINK: Rgba = [255, 102, 171, 255];
 // `lazer` is for a skin lazer draws, which centres the stage whatever ColumnStart says
 pub(crate) fn render(dir: &Path, keys: usize, lazer: bool) -> Result<Vec<u8>, String> {
     let keys = keys.clamp(1, 10);
-    let (settings, mut profile) = load::import(dir, keys)?;
+    let (settings, mut profile) = load::import_from(&open(dir), keys)?;
     profile.centred = lazer;
     let shown = defaults::fill(&profile, keys);
     let mut builder = Builder::new(&settings, &shown, keys, WIDTH);
     builder.accent = skin_accent(&profile);
     builder.scene().png()
+}
+
+// the skin the page shows. edited for Etterna, it's the one the game draws now, as Etterna is given
+fn open(dir: &Path) -> load::Skin {
+    if crate::skin::for_etterna() {
+        load::Skin::open_as_drawn(dir)
+    } else {
+        load::Skin::open(dir)
+    }
 }
 
 // the skin as loaded, which every edit starts from
@@ -94,14 +103,14 @@ fn slot<T>(slot: &Slot<T>, key: String, make: impl FnOnce() -> Result<T, String>
 
 fn cached(dir: &Path, keys: usize, at: &str, edits: &str, width: f64, lazer: bool) -> Result<Arc<Scene>, String> {
     let keys = keys.clamp(1, 10);
-    let base_key = format!("{}\n{keys}\n{at}", dir.display());
+    let base_key = format!("{}\n{keys}\n{at}\n{}", dir.display(), crate::skin::for_etterna());
     let key = format!("{base_key}\n{width}\n{lazer}\n{edits}");
     if let Some((_, s)) = SCENES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
         return Ok(s.clone());
     }
     let scene = Arc::new({
         let base = slot(&BASE, base_key, || {
-            let skin = load::Skin::open(dir);
+            let skin = open(dir);
             let (settings, profile) = load::import_from(&skin, keys)?;
             Ok(Base { settings, profile, skin, sources: Default::default() })
         })?;
