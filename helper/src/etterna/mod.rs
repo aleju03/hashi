@@ -39,14 +39,16 @@ pub(crate) fn running() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        return std::process::Command::new("tasklist")
+        std::process::Command::new("tasklist")
             .args(["/FI", "IMAGENAME eq Etterna.exe", "/NH", "/FO", "CSV"])
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"etterna.exe\""));
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"etterna.exe\""))
     }
     #[cfg(not(windows))]
-    running_exe().is_some()
+    {
+        running_exe().is_some()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -185,8 +187,10 @@ fn pending(at: &Install, skin: &EtternaSkin, speed: f64, keys: bool, version: &s
     Ok(out)
 }
 
+type Values = Vec<(&'static str, f64)>;
+
 // a keycount's values in the theme's two tables: places, and sizes and gaps
-fn mode_values(l: &crate::skin_render::EtternaLayout) -> (Vec<(&'static str, f64)>, Vec<(&'static str, f64)>) {
+fn mode_values(l: &crate::skin_render::EtternaLayout) -> (Values, Values) {
     let xy = vec![("NoteFieldX", l.notefield_x), ("NoteFieldY", l.notefield_y), ("JudgmentX", 0.0), ("JudgmentY", l.judgement_y), ("ComboX", 0.0), ("ComboY", l.combo_y)];
     let mut size = vec![("NoteFieldSpacing", l.spacing), ("NoteFieldWidth", 1.0), ("NoteFieldHeight", 1.0), ("JudgmentZoom", l.judgement_zoom)];
     if l.own_combo {
