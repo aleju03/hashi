@@ -673,7 +673,7 @@ dependencies = [
 [[package]]
 name = "chart-parser"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "jsmath",
 ]
@@ -681,7 +681,7 @@ dependencies = [
 [[package]]
 name = "chart-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "chart-parser",
  "dan-core",
@@ -1025,7 +1025,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 [[package]]
 name = "dan-calc"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "chart-pipeline",
  "dan-core",
@@ -1036,7 +1036,7 @@ dependencies = [
 [[package]]
 name = "dan-core"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "chart-parser",
  "jsmath",
@@ -2722,7 +2722,7 @@ dependencies = [
 [[package]]
 name = "jsmath"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 
 [[package]]
 name = "json-patch"
@@ -2815,7 +2815,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leoblack-estimators"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2825,7 +2825,7 @@ dependencies = [
 [[package]]
 name = "leoblack-ett"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "cc",
  "jsmath",
@@ -2835,7 +2835,7 @@ dependencies = [
 [[package]]
 name = "leoblack-interlude"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2844,7 +2844,7 @@ dependencies = [
 [[package]]
 name = "leoblack-parser"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "jsmath",
 ]
@@ -2852,7 +2852,7 @@ dependencies = [
 [[package]]
 name = "leoblack-patterns"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2861,7 +2861,7 @@ dependencies = [
 [[package]]
 name = "leoblack-rework"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "jsmath",
  "leoblack-parser",
@@ -2971,7 +2971,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 [[package]]
 name = "ln-skill"
 version = "0.1.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "chart-parser",
  "dan-core",
@@ -4280,7 +4280,7 @@ dependencies = [
 [[package]]
 name = "prism"
 version = "0.26.0"
-source = "git+https://github.com/aleju03/mania-hub?rev=4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f#4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f"
+source = "git+https://github.com/aleju03/mania-hub?rev=d8565b3102cff10a6058b31a6e5361ad35ac1068#d8565b3102cff10a6058b31a6e5361ad35ac1068"
 dependencies = [
  "chart-parser",
  "dan-core",
