@@ -107,7 +107,13 @@ pub(crate) fn set_up(b: &Bridge, choice: &Choice) -> Result<Value, String> {
     let converted = crate::skin_render::to_etterna(&dir, &root, &name, &edits, up)?;
     let given = format!("{keys:?}");
     let keys = if std::fs::read_to_string(keys_file(b)).is_ok_and(|k| k == given) { Default::default() } else { keys };
-    let done = super::apply(&at, &converted, choice.speed, &keys, running)?;
+    let mut done = super::apply(&at, &converted, choice.speed, &keys, running)?;
+    // a key Etterna can't take only matters in a keymode the player plays: their plays here say
+    // which, and with none yet every keymode is told
+    let played: std::collections::BTreeSet<usize> = b.st().queue.items.iter().filter_map(|i| i.play.keys.as_f64()).map(|k| k.round() as usize).collect();
+    if !played.is_empty() {
+        done.retain(|o| played.contains(&o.keys));
+    }
     if !keys.is_empty() {
         let _ = std::fs::write(keys_file(b), &given);
     }
