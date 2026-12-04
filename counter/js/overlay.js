@@ -122,9 +122,10 @@ function ovMap(map) {
       el("span", { class: "by" }, [map.artist, diffName(map.keys, map.version)].filter(Boolean).join(" · ")),
       skill),
     el("div", { class: "numbers" },
-      el("span", { class: "msd" },
-        !d ? el("b", { class: "wait" }) : d.msd != null && el("b", {}, d.msd.toFixed(2)),
-        el("small", {}, `${ratingName(map.keys, d?.msdLn)}${d && d.rate !== 1 ? ` ${d.rate}x` : ""}`)),
+      // a map with no MSD (one that couldn't be rated) shows none, as the window does
+      (!d || d.msd != null) && el("span", { class: "msd" },
+        !d ? el("b", { class: "wait" }) : el("b", {}, d.msd.toFixed(2)),
+        el("small", {}, `${ratingName(map.keys, d?.msdLn)}${typeof d?.rate === "number" && d.rate !== 1 ? ` ${d.rate}x` : ""}`)),
       dans.length > 0 && el("span", { class: "dans" }, dans.map((x) => danBadge(x, d.keys)))));
 }
 
