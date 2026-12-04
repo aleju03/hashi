@@ -1114,13 +1114,13 @@ mod tests {
     }
 
     // Etterna's own MSD for charts against Hashi's, from a list made out of Etterna's cache: file,
-    // keys, difficulty, meter, overall MSD at 1x, title. Charts with under about a minute of notes
-    // still differ: MinaCalc is run as for a score, as here, short ones are scaled down
+    // keys, difficulty, meter, overall MSD at HASHI_RATE (1x if unset), title
     #[test]
     #[ignore]
     fn msd_matches_etterna() {
         let list = std::fs::read_to_string(std::env::var("HASHI_MSD_LIST").unwrap()).unwrap();
         let n: usize = std::env::var("HASHI_N").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+        let rate: f64 = std::env::var("HASHI_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
         let mut diffs = vec![];
         let (mut missing, mut failed) = (0, 0);
         for line in list.lines().take(n) {
@@ -1131,7 +1131,7 @@ mod tests {
             let theirs: f64 = f[4].parse().unwrap();
             let ext = f[0].rsplit('.').next().unwrap();
             let Some((masks, times)) = calc_rows(&text, ext, &want) else { failed += 1; println!("no chart: {}", f[0]); continue };
-            let ours = crate::dan::etterna_msd(&masks, &times, want.keys, 1.0).unwrap_or(0.0);
+            let ours = crate::dan::etterna_msd(&masks, &times, want.keys, rate).map_or(0.0, |m| m[0]);
             diffs.push((ours - theirs, theirs, ours, f[5].to_string(), f[1].to_string(), f[2].to_string()));
         }
         diffs.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));

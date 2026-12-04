@@ -103,32 +103,31 @@ struct Exact {
     keys: usize,
 }
 
-// Etterna's MSD at a rate, as Steps::GetMSD reads it: MinaCalc's at each tenth from 0.7x to 2x,
-// a line between the two tenths around it, and the rates outside scaled from the end nearest
-pub(crate) fn etterna_msd(masks: &[u32], times: &[f32], keys: usize, rate: f64) -> Option<f64> {
-    let at = |tenths: i32| {
-        let v = leoblack_ett::native::run(leoblack_ett::EttVersion::V0750, keys as i32, tenths as f64 / 10.0, 0.93, masks, times).ok()?[0];
-        v.is_finite().then_some(v)
-    };
+// Etterna's MSD for each skillset at a rate, as its song select has it: MinaCalc's for every tenth
+// from 0.7x to 2x, read off as Steps::GetMSD does, on a line between the two tenths around the
+// rate and scaled from the nearest end outside them. In leoblack_ett::OFFICIAL_OUTPUT_ORDER
+pub(crate) fn etterna_msd(masks: &[u32], times: &[f32], keys: usize, rate: f64) -> Option<[f64; 8]> {
+    let table = leoblack_ett::native::run_all_rates(leoblack_ett::EttVersion::V0750, keys as i32, masks, times).ok()?;
     // in f32, as Etterna works it out
     let rate = rate as f32;
-    let msd = if rate > 2.0 {
-        let d = at(20)?;
-        d + d * ((rate - 2.0) * 0.5)
-    } else if rate < 0.7 {
-        let d = at(7)?;
-        (d - d * (0.7 - rate)).max(0.0)
-    } else {
-        let tenths = rate * 10.0;
-        let (low, part) = (tenths as i32, tenths % 1.0);
-        if part == 0.0 {
-            at(low)?
+    let tenths = rate * 10.0;
+    let at = |i: i32| table[(i - 7).clamp(0, 13) as usize];
+    let mut out = [0.0; 8];
+    for (ss, v) in out.iter_mut().enumerate() {
+        let msd = if rate > 2.0 {
+            let d = at(20)[ss];
+            d + d * ((rate - 2.0) * 0.5)
+        } else if rate < 0.7 {
+            let d = at(7)[ss];
+            (d - d * (0.7 - rate)).max(0.0)
         } else {
-            let (l, h) = (at(low)?, at(low + 1)?);
-            l + (h - l) * part
-        }
-    };
-    Some(msd as f64)
+            let (low, part) = (tenths as i32, tenths % 1.0);
+            let l = at(low)[ss];
+            if part == 0.0 { l } else { l + (at(low + 1)[ss] - l) * part }
+        };
+        *v = msd as f64;
+    }
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 fn kept(b: &Bridge, key: &str) -> Option<Value> {
@@ -170,7 +169,8 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
     let value = |name: &str| e.msd.as_ref().and_then(|m| m.iter().find(|(k, _)| k == name)).map(|(_, v)| *v).filter(|v| v.is_finite() && *v > 0.0);
     // as the site: an LN chart's headline is the higher of Overall and LN, since Overall never sees a tail
     let ln = value("LN").filter(|_| e.primary.as_ref().is_some_and(|d| d.family == dan_calc::Family::Ln));
-    let (msd, msd_ln) = match (etterna.or(value("Overall")), ln) {
+    let overall = etterna.map(|v| v[0]).filter(|v| *v > 0.0);
+    let (msd, msd_ln) = match (overall.or(value("Overall")), ln) {
         (overall, Some(ln)) if overall.is_none_or(|o| ln > o) => (Some(ln), true),
         (overall, _) => (overall, false),
     };
@@ -185,7 +185,7 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
     (200, v)
 }
 
-type Rated = (Result<dan_calc::Estimate, dan_calc::Error>, Option<f64>);
+type Rated = (Result<dan_calc::Estimate, dan_calc::Error>, Option<[f64; 8]>);
 type Job = (String, dan_calc::Options, Option<Exact>, tokio::sync::oneshot::Sender<Rated>);
 
 // always on the same thread: glibc gives each thread its own arena and keeps what a big chart

@@ -15,11 +15,11 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-dan-calc = { git = "https://github.com/aleju03/mania-hub", rev = "da75e54792fa305dba8dd2653be22c511386363e", default-features = false, features = ["native"] }
+dan-calc = { git = "https://github.com/aleju03/mania-hub", rev = "4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f", default-features = false, features = ["native"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # MinaCalc on Etterna's exact note times, for the MSD Etterna shows
-leoblack-ett = { git = "https://github.com/aleju03/mania-hub", rev = "da75e54792fa305dba8dd2653be22c511386363e", default-features = false, features = ["native"] }
+leoblack-ett = { git = "https://github.com/aleju03/mania-hub", rev = "4fb2473ad1b0c8f2d365fffe6066ad61280b9a1f", default-features = false, features = ["native"] }
 libloading = "0.7"
 lzma-rs = "0.3"
 md-5 = "0.10"
