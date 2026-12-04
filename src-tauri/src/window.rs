@@ -239,20 +239,8 @@ fn overlay(app: &AppHandle, on: bool) {
         }
     }
     if let Some(w) = main {
+        page_seen(&w, false);
         let _ = w.hide();
-        // once the overlay has drawn: told as the overlay opened, the overlay's first map came up with
-        // its art undimmed until the next one
-        let app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            let later = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                let Some(w) = later.get_webview_window(MAIN).filter(|_| later.get_webview_window(OVERLAY).is_some()) else { return };
-                if !w.is_visible().unwrap_or(true) {
-                    page_seen(&w, false);
-                }
-            });
-        });
     }
 }
 
