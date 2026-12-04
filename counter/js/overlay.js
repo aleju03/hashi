@@ -415,14 +415,25 @@ function ovTry(card, layout) {
   lines(layout.above ? OV_LINES_MAX : 1);
   const [lo, hi] = layout.side ? [OV_SIDE_WIDTH, OV_WIDTH_RANGE[1] * 1.5] : OV_WIDTH_RANGE;
   let z = ov.z;
-  // its height changes with the width the zoom leaves it, so it's measured until it holds
-  for (let i = 0; i < 3; i++) {
+  // its height changes with the width the zoom leaves it, and the name's lines with that width, so
+  // both are worked out until they hold. it ends on a zoom for the lines it shows, or a name that
+  // wrapped last would overflow the window
+  const tried = [];
+  for (let i = 0; i < 4; i++) {
+    // above the numbers it takes as many lines as it needs, and no more
+    if (i > 0 && layout.above && title) lines(Math.max(1, Math.min(OV_LINES_MAX, Math.round(title.scrollHeight / 20))));
     const h = ovUnzoomed(card, card.getBoundingClientRect().height);
     if (!(h > 0)) break;
     z = ovZoomIn(Math.max(innerWidth / hi, Math.min(innerWidth / lo, innerHeight / h)));
+    tried.push(z);
     ovSetZoom(card, z);
-    // above the numbers it takes as many lines as it needs, and no more
-    if (layout.above && title) lines(Math.max(1, Math.min(OV_LINES_MAX, Math.round(title.scrollHeight / 20))));
+  }
+  // a line that wraps at one size and not the next makes it go back and forth between two sizes,
+  // and the bigger one overflows: it settles on the smaller, where it all fits, whichever it ended on
+  const h = ovUnzoomed(card, card.getBoundingClientRect().height);
+  if (h * z > innerHeight + 1 && tried.length > 1) {
+    z = Math.min(...tried.slice(-2));
+    ovSetZoom(card, z);
   }
   const by = map?.querySelector(".by");
   const whole = (!title || (title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1)) && (!by || by.scrollWidth <= by.clientWidth + 1);
