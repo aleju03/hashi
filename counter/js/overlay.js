@@ -307,6 +307,8 @@ function ovSettings() {
     row("Live accuracy", switchButton(s.live, "Live accuracy", () => ovSave((x) => (x.live = !x.live)))),
     row("Last play", switchButton(s.last, "Last play", () => ovSave((x) => (x.last = !x.last)))),
     el("p", { class: "ov-hint" }, "Drag its edges or corner to resize it."),
+    // the overlay never takes focus on Windows, so osu! reading the mouse itself gets these clicks too
+    /Windows/.test(navigator.userAgent) && el("p", { class: "ov-hint" }, "With High precision mouse enabled in osu!, clicks go through the overlay into the game."),
     el("button", { class: "link", onclick: () => ((ov.open = false), render()) }, "Done"));
 }
 
