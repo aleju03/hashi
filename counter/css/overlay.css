@@ -574,6 +574,10 @@
   color: var(--osu-f1);
 }
 
+.ov-last.opens, .ov-result.opened {
+  cursor: pointer;
+}
+
 .ov-last .title {
   flex: 1;
   min-width: 0;

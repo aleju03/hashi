@@ -59,6 +59,8 @@ const ov = {
   layout: { side: false, stack: false, above: false, lines: 1 },
   fitKey: "",
   newest: undefined,
+  // the last play's id while its row is opened into the full result
+  lastOpen: null,
   art: { md5: null, src: null },
   card: null,
   seen: new Map(),
@@ -122,15 +124,20 @@ function ovMap(map) {
 const ovFresh = (p) => p && (playStatus(p).kind === "spin" || Date.now() - new Date(p.capturedAt) < OV_FRESH_MS);
 
 // the play just passed, up front: how it went, then where it landed once Mania Tracker has it
-function ovResult(p, map) {
+function ovResult(p, map, opened = false) {
   const status = playStatus(p);
   const acc = playAcc(p.play);
   const mods = modList(p.play.mods);
   const r = p.rating;
   const elsewhere = !map || map.md5 !== p.md5;
-  return el("div", { class: `ov-result ${status.kind}`, style: since(`result ${p.id}`) },
+  const close = (e) => {
+    if (e.target.closest("button")) return;
+    ov.lastOpen = null;
+    render();
+  };
+  return el("div", { class: `ov-result ${status.kind}${opened ? " opened" : ""}`, style: since(`result ${p.id}`), onclick: opened && close },
     el("div", { class: "line" },
-      el("span", { class: "label" }, "Just played"),
+      el("span", { class: "label" }, opened ? "Last" : "Just played"),
       stamp(status, p.id)),
     elsewhere && el("span", { class: "title", title: `${p.play.artist ?? ""} - ${chartName(p.play)}` }, chartName(p.play)),
     el("div", { class: "how" },
@@ -158,7 +165,11 @@ function ovLast(p) {
   const status = playStatus(p);
   const acc = playAcc(p.play);
   const mods = modList(p.play.mods);
-  return el("div", { class: "ov-last" },
+  const open = () => {
+    ov.lastOpen = p.id;
+    render();
+  };
+  return el("div", { class: `ov-last${STREAM ? "" : " opens"}`, title: STREAM ? undefined : "Show this play", onclick: !STREAM && open },
     el("span", { class: "label" }, "Last"),
     el("span", { class: "title", title: `${p.play.artist ?? ""} - ${chartName(p.play)}` }, p.play.title ?? "Unknown"),
     mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: p.play.rate }))),
@@ -197,7 +208,8 @@ function ovNow(map) {
   const empty = ett ? "Pick a chart in Etterna to see it here." : snapshot.reader.osu ? "Select a mania map in osu! to see it here." : "Open osu! to see your map here.";
   return [
     map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty),
-    live ? ovLive(live) : !STREAM && !ov.set.last ? null : fresh ? ovResult(last, map) : last && !playing && ovLast(last),
+    live ? ovLive(live) : !STREAM && !ov.set.last ? null : fresh ? ovResult(last, map)
+      : last && !playing && (!STREAM && ov.lastOpen === last.id ? ovResult(last, map, true) : ovLast(last)),
   ];
 }
 
@@ -310,7 +322,7 @@ function ovShell() {
     class: "ov",
     // the card moves it, as a title bar would, except its leaderboard rows, which open
     onmousedown: (e) => {
-      if (STREAM || e.button !== 0 || e.target.closest("button, a, input, .ov-standing, .ov-standing-detail")) return;
+      if (STREAM || e.button !== 0 || e.target.closest("button, a, input, .ov-standing, .ov-standing-detail, .ov-last.opens, .ov-result.opened")) return;
       windowAction("drag");
     },
   });
