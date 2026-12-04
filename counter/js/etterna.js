@@ -102,7 +102,7 @@ function ettSearch(p) {
 
 function ettDone(d) {
   const lines = [d.restart
-    ? "Set up. Etterna shows it after a restart."
+    ? "Set up. Restart Etterna this once to see it. After that, changes show from the next song."
     : d.running ? "Set up. Etterna shows it from the next song." : "Set up for the next time Etterna starts."];
   const kept = (d.keys ?? []).filter((k) => k.kept.length);
   if (kept.length) {
