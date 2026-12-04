@@ -21,6 +21,8 @@ const OV_LINES_MAX = 3;
 const OV_THIN_SEE = 45;
 const OV_ZOOM_RANGE = [50, 300];
 const OV_ROWS_RANGE = [3, 30];
+// the card's buttons grow with it up to here: any bigger and they cover what a big card shows
+const OV_TOOLS_ZOOM = 1.2;
 const OV_PLAYING = [["show", "Show"], ["fade", "Fade"], ["hide", "Hide"]];
 const OV_ROWS = [[5, "5"], [8, "8"], [10, "10"], [15, "15"]];
 // a play stays up front this long after it's done
@@ -652,6 +654,7 @@ function drawOverlay() {
       ovFitBox(card);
     }
     ovWindow();
+    card.style.setProperty("--tools-zoom", Math.min(1, OV_TOOLS_ZOOM / ov.z));
   }
   ovMotion(card, before);
 }

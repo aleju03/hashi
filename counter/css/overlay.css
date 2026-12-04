@@ -205,6 +205,8 @@
   border-radius: 9px;
   background: var(--osu-b5);
   box-shadow: -10px 0 10px var(--osu-b5);
+  /* OV_TOOLS_ZOOM in overlay.js */
+  zoom: var(--tools-zoom, 1);
   opacity: 0;
   transform: translateY(-50%);
   pointer-events: none;
