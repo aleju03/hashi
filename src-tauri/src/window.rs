@@ -223,9 +223,15 @@ fn overlay(app: &AppHandle, on: bool) {
         if let Some((x, y)) = at.or(near.map(|p| (p.x, p.y))) {
             window = window.position(x, y);
         }
-        if let Err(e) = window.build() {
-            eprintln!("no overlay window: {e}");
-            return show(app);
+        match window.build() {
+            #[cfg(windows)]
+            Ok(w) => trim_context_menu(&w),
+            #[cfg(not(windows))]
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("no overlay window: {e}");
+                return show(app);
+            }
         }
         #[cfg(target_os = "linux")]
         if hyprland() {
