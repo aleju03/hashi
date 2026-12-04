@@ -1271,8 +1271,9 @@ impl Gate {
         }
         // 迁移的 reason：只有**硬失败冻结**与 **L0 失败**带闭集 reason；软降级与
         // 恢复到 healthy 不带（口径见 `FrameOutcome::transition` 的注释）。
+        // staying frozen isn't a transition: logged once, not on each of the recovery frames
         let transition = match (previous, state) {
-            (HealthState::Healthy | HealthState::Idle, HealthState::Degraded) => None,
+            (HealthState::Healthy | HealthState::Idle | HealthState::Degraded, HealthState::Degraded) => None,
             (_, HealthState::Degraded) => self.freeze_reason.clone(),
             (_, HealthState::Healthy) => None,
             (_, HealthState::Idle) => None,
@@ -1353,3 +1354,23 @@ pub fn zero_hits() -> Hits {
     Hits::default()
 }
 
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    // lazer still loading: no offsets at first, then the live read works
+    #[test]
+    fn missing_lazer_offsets_clear_once_reads_are_clean() {
+        let mut gate = Gate::new();
+        gate.on_attach();
+        gate.on_anchor_failure(Reason::LazerOffsetsMissing("2025.1".into()), 0);
+        gate.on_anchor_resolved(1000);
+        let chain = crate::osu::lazer::ChainAddrs { game_base: 0x7f00_0000_1000, vtable: 0x7f00_0000_2000, ..Default::default() };
+        let menu = Snapshot { client: Some(crate::osu::model::Client::Lazer), state_number: Some(0), state_name: Some("menu".into()), lazer_chain: Some(chain), ..Default::default() };
+        let outcomes: Vec<_> = (0..RECOVERY_CLEAN_FRAMES as u64).map(|i| gate.on_frame(&menu, 1000 + i * 250)).collect();
+        assert_eq!(outcomes.iter().filter(|o| o.transition.is_some()).count(), 1);
+        let last = outcomes.last().unwrap();
+        assert_eq!((last.action, last.state, last.reason.clone()), (FrameAction::Publish, Some(HealthState::Healthy), None));
+        assert!(!gate.frozen());
+    }
+}
