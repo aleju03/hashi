@@ -477,6 +477,34 @@ a.title:focus-visible,
   font-weight: 700;
 }
 
+.dan-hybrid {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.dan-hybrid .faces {
+  display: flex;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+/* raised past the big one's top, an exponent's place */
+.dan-hybrid .other {
+  transform: translateY(-50%);
+}
+
+.dan-hybrid small {
+  margin-top: 2px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1;
+  color: var(--osu-f1);
+  opacity: 0.8;
+}
+
 .picked.stale .msd, .picked.stale .skill, .picked.stale .dans {
   opacity: 0.4;
 }

@@ -126,7 +126,7 @@ function ovMap(map) {
       (!d || d.msd != null) && el("span", { class: "msd" },
         !d ? el("b", { class: "wait" }) : el("b", {}, d.msd.toFixed(2)),
         el("small", {}, `${ratingName(map.keys, d?.msdLn)}${typeof d?.rate === "number" && d.rate !== 1 ? ` ${d.rate}x` : ""}`)),
-      dans.length > 0 && el("span", { class: "dans" }, dans.map((x) => danBadge(x, d.keys)))));
+      dans.length > 0 && el("span", { class: "dans" }, danBadges(dans, d.keys))));
 }
 
 const ovFresh = (p) => p && (playStatus(p).kind === "spin" || Date.now() - new Date(p.capturedAt) < OV_FRESH_MS);

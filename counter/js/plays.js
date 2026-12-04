@@ -202,24 +202,25 @@ const DAN_LADDER_SCALE = { "6k": 1.5, "7k": 1.5 };
 // where a badge goes and how big: its file, its height and the margins that take away its image's
 // empty sides, so the drawing alone takes room. a tier's marks widen the image to the right, so that
 // side stays
-function danLayout(d, keys) {
+function danLayout(d, keys, scale = 1) {
   const src = danArt(d, keys);
   if (!src || badArt.has(src)) return null;
   const path = src.slice(src.indexOf("/images/dans/") + 13).replace(/\?.*$/, "");
   const file = path.replace(/-(low|mid-low|mid-high|high)\./, ".");
   const [l, t, r, b] = DAN_BOXES[file] ?? [0.2, 0.2, 0.8, 0.8];
-  const size = DAN_SIZE * (DAN_LADDER_SCALE[file.split("/")[0]] ?? 1);
+  const size = DAN_SIZE * scale * (DAN_LADDER_SCALE[file.split("/")[0]] ?? 1);
   // whole pixels: a badge drawn at a fractional size or offset gets resampled, and comes out blurry
   const h = Math.round(Math.max(size / Math.sqrt((r - l) * (b - t)), (size * 0.9) / (b - t)));
   const px = (x) => `${Math.round(x * h)}px`;
   return { src, h, margin: `${px(-t)} ${path !== file ? "0" : px(r - 1)} ${px(b - 1)} ${px(-l)}` };
 }
 
-// the badge, or the name where there's no badge or it doesn't load. off: greyed, with why in note
-function danBadge(d, keys, off = false, note = null) {
+// the badge, or the name where there's no badge or it doesn't load. off: greyed, with why in note.
+// scale: drawn that much smaller, rather than shrunk after, so its art stays sharp
+function danBadge(d, keys, off = false, note = null, scale = 1) {
   const name = danName(d);
   const cls = off ? " off" : "";
-  const at = danLayout(d, keys);
+  const at = danLayout(d, keys, scale);
   if (!at) return el("span", { class: `dan${cls}`, title: note }, name);
   const title = note ? `${name}. ${note}` : name;
   const fine = fineArt(at);
@@ -232,6 +233,16 @@ function danBadge(d, keys, off = false, note = null) {
   return el("img", { class: `dan-art${cls}`, src: at.src, alt: name, title, style: `height:${at.h}px;margin:${at.margin}`, onerror: () => { badArt.add(at.src); render(); } });
 }
 const badArt = new Set();
+
+// a rice-and-LN hybrid is one chart, so one badge as the site has it: the side it's filed under at
+// full size, the other small at its top right the way an exponent sits, and "Hybrid" under them
+function danBadges(dans, keys) {
+  if (dans.length < 2) return dans.map((x) => danBadge(x, keys));
+  const [main, other] = dans;
+  return el("span", { class: "dan-hybrid", title: `Hybrid chart: ${danName(main)}, ${danName(other)}` },
+    el("span", { class: "faces" }, danBadge(main, keys), el("span", { class: "other" }, danBadge(other, keys, false, null, 0.6))),
+    el("small", {}, "Hybrid"));
+}
 
 // the badges' fine hatching turns to a moire pattern when drawn straight at this size, so each is
 // drawn at four times its size and halved twice, smoothing it, then kept and copied where it shows
@@ -383,7 +394,7 @@ function pickedMap() {
           ? el("span", { class: "msd" }, el("b", { class: "wait" }), ` ${ratingName(map.keys)}`)
           : d.msd != null && el("span", { class: "msd" }, el("b", {}, d.msd.toFixed(2)), ` ${ratingName(map.keys, d.msdLn)}${d.rate === 1 ? "" : ` at ${d.rate}x`}`),
         d && skillFact(d.tiles))),
-    showDans && el("div", { class: "dans" }, dans.map((x) => danBadge(x, d.keys))));
+    showDans && el("div", { class: "dans" }, danBadges(dans, d?.keys)));
 }
 
 // maps the site said it has no board for, this session
