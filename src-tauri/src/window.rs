@@ -239,8 +239,20 @@ fn overlay(app: &AppHandle, on: bool) {
         }
     }
     if let Some(w) = main {
-        page_seen(&w, false);
         let _ = w.hide();
+        // once the overlay has drawn: told as the overlay opened, the overlay's first map came up with
+        // its art undimmed until the next one
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let later = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let Some(w) = later.get_webview_window(MAIN).filter(|_| later.get_webview_window(OVERLAY).is_some()) else { return };
+                if !w.is_visible().unwrap_or(true) {
+                    page_seen(&w, false);
+                }
+            });
+        });
     }
 }
 
@@ -476,12 +488,21 @@ mod hypr {
 // be seen
 fn page_seen(w: &WebviewWindow, seen: bool) {
     #[cfg(windows)]
-    let _ = w.with_webview(move |v| {
-        // SAFETY: a webview2 COM call on the thread that owns the webview, where with_webview runs
-        unsafe {
-            let _ = v.controller().SetIsVisible(seen);
-        }
-    });
+    {
+        // seen again, it draws in the area it had when it was hidden until the window is resized, so
+        // it's given the window's whole inside
+        let size = w.inner_size().ok().filter(|_| seen);
+        let _ = w.with_webview(move |v| {
+            // SAFETY: webview2 COM calls on the thread that owns the webview, where with_webview runs
+            unsafe {
+                let c = v.controller();
+                let _ = c.SetIsVisible(seen);
+                if let Some(s) = size {
+                    let _ = c.SetBounds(windows::Win32::Foundation::RECT { left: 0, top: 0, right: s.width as i32, bottom: s.height as i32 });
+                }
+            }
+        });
+    }
     #[cfg(not(windows))]
     let _ = (w, seen);
 }
@@ -594,9 +615,9 @@ fn show(app: &AppHandle) {
         let _ = w.destroy();
     }
     if let Some(w) = app.get_webview_window(MAIN) {
-        page_seen(&w, true);
         let _ = w.unminimize();
         let _ = w.show();
+        page_seen(&w, true);
         let _ = w.set_focus();
     }
 }
