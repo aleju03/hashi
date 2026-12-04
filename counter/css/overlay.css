@@ -193,7 +193,7 @@
 }
 
 /* only from the top of the card, where they show, so they don't cover it while it's read lower down */
-.ov .bar:hover .tools, .ov:has(> .ov-map:hover, > .ov-board-head:hover, > .ov-empty:hover) .tools, .ov .tools:focus-within {
+.ov .bar:hover .tools, .ov .tools:focus-within {
   opacity: 1;
   pointer-events: auto;
 }
@@ -209,6 +209,17 @@
 
 .ov.quiet .bar .now {
   display: none;
+}
+
+/* the strip the status line would take, pointed at to show them */
+.ov.quiet .bar::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  right: -12px;
+  z-index: -1;
+  width: 100vw;
+  height: 46px;
 }
 
 .ov.quiet .bar .tools {
