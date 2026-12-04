@@ -240,7 +240,14 @@ fn end_rows(tex: &Texture) -> f64 {
     }
     // the full width, give or take an edge pixel: a round end takes several rows for its last few
     // percent, and a cap that stops short of them leaves a notch on both sides
-    (0..px.height()).find(|&y| solid(y) + 1 >= middle).unwrap_or(0) as f64
+    let wide = (0..px.height()).find(|&y| solid(y) + 1 >= middle).unwrap_or(0);
+    // and where the body itself starts: a faint layer over the end, or a fade in, as wide as the
+    // body but not its colour, is the end too, or the cap shows the layer and the body loses its end
+    let mid = px.height() / 2;
+    let layer = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 48);
+    let body = |y: u32| (0..px.width()).filter(|&x| at(x, y).is_some_and(|c| c[3] > 8 && at(x, mid).is_some_and(|m| layer(c, m)))).count();
+    let bodied = (0..px.height()).find(|&y| body(y) + 1 >= middle).unwrap_or(0);
+    wide.max(bodied) as f64
 }
 
 fn first(asset: Option<&Asset>) -> Option<(&Asset, &Texture)> {
@@ -996,6 +1003,24 @@ mod tests {
         };
         assert_eq!(super::end_rows(&art(true)), 40.0);
         assert_eq!(super::end_rows(&art(false)), 40.0);
+    }
+
+    // a faint layer as wide as the body over its round end, as Hashi's own long note art has: the
+    // end goes down to where the body's colour is full width, layer and round end both
+    #[test]
+    fn a_layer_over_the_end_stays_with_it() {
+        let mut px = tiny_skia::Pixmap::new(20, 400).unwrap();
+        let width = px.width() as usize;
+        let layer = tiny_skia::PremultipliedColorU8::from_rgba(51, 51, 51, 51).unwrap();
+        let body = tiny_skia::PremultipliedColorU8::from_rgba(91, 127, 153, 180).unwrap();
+        for y in 0..400usize {
+            for x in 2..width - 2 {
+                // the layer from the top, the body's end widening over rows 40 to 50 under it
+                let inset = if y < 40 { width } else { 2 + 10usize.saturating_sub(y - 40).min(8) };
+                px.pixels_mut()[y * width + x] = if x >= inset && x < width - inset { body } else { layer };
+            }
+        }
+        assert_eq!(super::end_rows(&super::Texture::new(px)), 50.0);
     }
 
     // an edit made for osu! is in what Etterna gets, as it's in what the game draws
