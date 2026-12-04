@@ -233,6 +233,7 @@ fn overlay(app: &AppHandle, on: bool) {
         }
     }
     if let Some(w) = main {
+        page_seen(&w, false);
         let _ = w.hide();
     }
 }
@@ -465,6 +466,20 @@ mod hypr {
     }
 }
 
+// webview2 keeps drawing a hidden window's page, animations and all, until it's told the page can't
+// be seen
+fn page_seen(w: &WebviewWindow, seen: bool) {
+    #[cfg(windows)]
+    let _ = w.with_webview(move |v| {
+        // SAFETY: a webview2 COM call on the thread that owns the webview, where with_webview runs
+        unsafe {
+            let _ = v.controller().SetIsVisible(seen);
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = (w, seen);
+}
+
 // webview2's right-click menu is a browser's, with back, refresh, save as, print and share. only
 // the editing items are kept, so it shows on inputs and links and nowhere else
 #[cfg(windows)]
@@ -573,6 +588,7 @@ fn show(app: &AppHandle) {
         let _ = w.destroy();
     }
     if let Some(w) = app.get_webview_window(MAIN) {
+        page_seen(&w, true);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
