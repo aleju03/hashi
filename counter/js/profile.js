@@ -216,7 +216,7 @@ function profileBody(d) {
     const k = dayKey(p.capturedAt);
     const day = days.get(k) ?? { plays: 0, sum: 0, read: 0 };
     day.plays++;
-    if (p.read) {
+    if (p.read?.accuracy != null) {
       day.sum += p.read.accuracy;
       day.read++;
     }
@@ -230,7 +230,7 @@ function profileBody(d) {
     return root;
   }
   const m = modes.find((x) => x.keys === profilePage.keys) ?? modes.reduce((a, b) => (b.plays > a.plays ? b : a));
-  const mine = real.filter((p) => p.read && Math.round(p.play.keys) === m.keys);
+  const mine = real.filter((p) => p.read?.accuracy != null && Math.round(p.play.keys) === m.keys);
   const [grade, tone] = accGrade(m.accuracy);
   const facts = [
     [`${signedMs(m.timing.mean)} ms`, `average press, ${leanWord(m.timing.mean, 4)}`],

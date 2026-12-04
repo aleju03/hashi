@@ -274,18 +274,20 @@ pub(crate) async fn summary(b: &Arc<Bridge>) -> Value {
     sorted.sort_by(|a, b| b.captured_at.cmp(&a.captured_at));
     for i in sorted {
         let read = known.get(&i.id).map(|k| &k["read"]).filter(|r| r.is_object());
+        // an Etterna play is read by osu!'s rules, which it wasn't played to, so only its length and notes count
+        let etterna = i.play.etterna.is_some();
         // practice maps are cut and slowed down, they'd skew everything
-        if let Some(r) = read.filter(|_| !i.practice) {
+        if let Some(r) = read.filter(|_| !i.practice && !etterna) {
             by_keys.entry(r["keys"].as_u64().unwrap_or(0) as usize).or_default().push(r);
         }
         let mut v = crate::queue::public_item(i, &b.env.origin, username.as_deref());
         v["read"] = match read {
             Some(r) => json!({
-                "accuracy": r["accuracy"],
+                "accuracy": if etterna { Value::Null } else { r["accuracy"].clone() },
                 "length": r["length"],
                 "notes": r["columns"].as_array().map_or(0.0, |c| c.iter().map(|c| f(&c["notes"])).sum::<f64>()),
-                "ur": r1(f(&r["timing"]["sd"]) * 10.0),
-                "mean": r["timing"]["mean"],
+                "ur": if etterna { Value::Null } else { r1(f(&r["timing"]["sd"]) * 10.0).into() },
+                "mean": if etterna { Value::Null } else { r["timing"]["mean"].clone() },
             }),
             None => Value::Null,
         };
