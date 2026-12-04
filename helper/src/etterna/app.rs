@@ -155,11 +155,24 @@ pub(crate) fn pick(b: &Bridge, mut choice: Choice) -> Result<Value, String> {
     set_up(b, &choice)
 }
 
+// the skin page asks for a preview's sprites one by one, and finding a lazer skin reads lazer's whole
+// database each time: the one found is kept while the choice and the database stay as they were
+type Editing = ((String, Option<std::time::SystemTime>), crate::skin::Found);
+static EDITING: std::sync::Mutex<Option<Editing>> = std::sync::Mutex::new(None);
+
 // the skin page, editing for Etterna: the skin Etterna is set up from
 pub(crate) fn editing(b: &Bridge) -> Result<crate::skin::Found, &'static str> {
     let choice = saved(b).ok_or("etterna")?;
+    let database = lazer_files(b).parent().map(|root| root.join("client.realm"));
+    let key = (choice.skin.clone(), database.and_then(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok()));
+    let mut kept = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, found)) = kept.as_ref().filter(|(k, found)| *k == key && found.dir.is_dir()) {
+        return Ok(found.clone());
+    }
     let (dir, name, _, client, _) = source(b, &choice).map_err(|_| "etterna")?;
-    Ok(crate::skin::Found { dir, name, client, stored: false })
+    let found = crate::skin::Found { dir, name, client, stored: false };
+    *kept = Some((key, found.clone()));
+    Ok(found)
 }
 
 pub(crate) fn edited(b: &Bridge) -> bool {
