@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.2.0",
+    "date": "2026-12-04",
+    "changes": [
+      { "kind": "new", "text": "Added Etterna support" },
+      { "kind": "new", "text": "Improved overlay mode" },
+      { "kind": "new", "text": "Added skillset to map info (WIP)" }
+    ]
+  },
+  {
     "version": "1.1.0",
     "date": "2026-12-01",
     "changes": [
