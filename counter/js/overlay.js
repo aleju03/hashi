@@ -487,21 +487,107 @@ function ovWindow() {
   }
 }
 
+// when the card changes shape, as a play starts or ends, what it keeps glides to where it goes now,
+// what's new fades in and what's gone fades out where it was
+const OV_GLIDE = [".bar", ".ov-map .title", ".ov-map .by", ".ov-map .skill", ".ov-map .msd", ".ov-map .dans"];
+const OV_GLIDE_MS = 280;
+const OV_GLIDE_EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+const ovStill = matchMedia("(prefers-reduced-motion: reduce)");
+
+// the card's parts in screen px, whichever way the engine reports sizes under a zoom
+function ovScreen(card) {
+  const k = innerWidth / card.getBoundingClientRect().width;
+  return (node) => {
+    const r = node.getBoundingClientRect();
+    return { x: r.left * k, y: r.top * k, w: r.width * k, h: r.height * k };
+  };
+}
+
+const ovSections = (card) => Array.from(card.children).filter((c) => !c.classList.contains("ov-ghost"));
+const ovFind = (card, sel) => Array.from(card.querySelectorAll(sel)).find((n) => !n.closest(".ov-ghost"));
+
+function ovShape(card) {
+  return [card.className.replace(/\s*\bflash\b/, ""), ...ovSections(card).map((c) => c.classList[0])].join("|");
+}
+
+function ovBefore(card) {
+  if (!card?.isConnected) return null;
+  const at = ovScreen(card);
+  const parts = new Map();
+  for (const sel of OV_GLIDE) {
+    const n = ovFind(card, sel);
+    if (n) parts.set(sel, at(n));
+  }
+  const sections = new Map(ovSections(card).map((c) => [c.classList[0], { node: c, at: at(c) }]));
+  return { shape: ovShape(card), z: ovZoom(), parts, sections };
+}
+
+function ovMotion(card, before) {
+  const shape = ovShape(card);
+  const now = performance.now();
+  if (before && shape !== before.shape && !ovStill.matches && card.classList.contains("view-now") && before.shape.includes("view-now")) {
+    const kept = new Set(ovSections(card).map((c) => c.classList[0]));
+    const g = {
+      start: now,
+      parts: before.parts,
+      fresh: [...kept].filter((k) => !before.sections.has(k)),
+      gone: [...before.sections].filter(([k]) => !kept.has(k)).map(([, v]) => ({ ...v, z: before.z })),
+    };
+    ov.glide = g;
+    // nothing may draw the card again before it's done, so what faded out goes on its own
+    setTimeout(() => ov.glide === g && ((ov.glide = null), g.gone.forEach((x) => x.node.remove())), OV_GLIDE_MS);
+  }
+  const g = ov.glide;
+  if (!g) return;
+  const t = now - g.start;
+  if (t >= OV_GLIDE_MS) {
+    ov.glide = null;
+    g.gone.forEach((x) => x.node.remove());
+    return;
+  }
+  // a redraw midway makes the parts again, so they pick up the glide where it is
+  const play = (node, frames) => (node.animate(frames, { duration: OV_GLIDE_MS, easing: OV_GLIDE_EASE, fill: "forwards" }).currentTime = t);
+  const at = ovScreen(card);
+  const z = ovZoom();
+  for (const [sel, a] of g.parts) {
+    const n = ovFind(card, sel);
+    const b = n && at(n);
+    if (!b?.h) continue;
+    play(n, [{ transformOrigin: "0 0", transform: `translate(${(a.x - b.x) / z}px, ${(a.y - b.y) / z}px) scale(${a.h / b.h})` }, { transformOrigin: "0 0", transform: "none" }]);
+  }
+  for (const k of g.fresh) {
+    const n = ovSections(card).find((c) => c.classList[0] === k);
+    if (n) play(n, [{ opacity: 0 }, { opacity: 1 }]);
+  }
+  for (const { node, at: a, z: was } of g.gone) {
+    node.classList.add("ov-ghost");
+    node.style.cssText = `position: absolute; left: 0; top: 0; margin: 0; width: ${a.w / was}px; transform-origin: 0 0; pointer-events: none`;
+    card.append(node);
+    const b = at(node);
+    node.style.transform = `translate(${(a.x - b.x) / z}px, ${(a.y - b.y) / z}px) scale(${was / z})`;
+    node.getAnimations().forEach((x) => x.cancel());
+    play(node, [{ opacity: 1 }, { opacity: 0 }]);
+  }
+}
+
 function drawOverlay() {
   document.documentElement.classList.add("alone", "overlay");
   if (STREAM) document.documentElement.classList.add("overlay-stream");
   // a redraw mid-drag would drop the slider under the pointer
   if (ov.holding) return;
+  const before = ovBefore(ov.card);
   artZoom = ovZoom();
   let card = overlayCard();
   if (app.firstChild !== card) app.replaceChildren(card);
   card.style.zoom = ovZoom();
-  if (STREAM) return;
-  if (ovFitBox(card)) {
-    card = overlayCard();
-    ovFitBox(card);
+  if (!STREAM) {
+    if (ovFitBox(card)) {
+      card = overlayCard();
+      ovFitBox(card);
+    }
+    ovWindow();
   }
-  ovWindow();
+  ovMotion(card, before);
 }
 
 if (STREAM) addEventListener("resize", () => render());
