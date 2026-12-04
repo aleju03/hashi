@@ -201,7 +201,7 @@ fn mode_values(l: &crate::skin_render::EtternaLayout) -> (Values, Values) {
 
 // each game's modifiers: the speed, the way up and the noteskin in place of whatever was there
 fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str, skin: &EtternaSkin) -> Result<(), String> {
-    let text = std::fs::read_to_string(xml).map_err(|e| e.to_string())?;
+    let text = one_modifiers_block(std::fs::read_to_string(xml).map_err(|e| e.to_string())?);
     let (open, close) = ("<DefaultModifiers>", "</DefaultModifiers>");
     let mut out = text.clone();
     let (start, end) = match (text.find(open), text.find(close)) {
@@ -242,12 +242,33 @@ fn modifiers(xml: &Path, root: &Path, noteskin: &str, speed: &str, skin: &Ettern
     write_kept(xml, &out)
 }
 
+const EMPTY_MODIFIERS: &str = "<DefaultModifiers/>";
+
+// Etterna saves no modifiers as <DefaultModifiers/>, and reads only the first block, so one written
+// after it would never be read
+fn one_modifiers_block(text: String) -> String {
+    if text.contains("<DefaultModifiers>") {
+        text.replace(&format!("{EMPTY_MODIFIERS}\n"), "").replace(EMPTY_MODIFIERS, "")
+    } else {
+        text.replacen(EMPTY_MODIFIERS, "<DefaultModifiers>\n</DefaultModifiers>", 1)
+    }
+}
+
+// the modifiers Etterna reads: the first block, empty if that's <DefaultModifiers/>
+fn read_modifiers(text: &str) -> &str {
+    let Some(at) = text.find("<DefaultModifiers") else { return "" };
+    let rest = &text[at..];
+    if rest.starts_with(EMPTY_MODIFIERS) {
+        return "";
+    }
+    rest.split_once("</DefaultModifiers>").map_or("", |(m, _)| m)
+}
+
 // whether the profile's modifiers, as Etterna last saved them, pick the noteskin
 pub(crate) fn uses_noteskin(at: &Install) -> bool {
     let text = std::fs::read_to_string(at.profile.join("Etterna.xml")).unwrap_or_default();
-    let mods = text.split_once("<DefaultModifiers>").and_then(|(_, r)| r.split_once("</DefaultModifiers>")).map(|(m, _)| m).unwrap_or("");
     let name = crate::skin_render::ETTERNA_NOTESKIN;
-    mods.split(['>', '<', ',']).any(|t| t.trim().eq_ignore_ascii_case(name))
+    read_modifiers(&text).split(['>', '<', ',']).any(|t| t.trim().eq_ignore_ascii_case(name))
 }
 
 fn is_speed(t: &str) -> bool {
@@ -402,6 +423,17 @@ mod tests {
         assert_eq!(super::song_file(&root, "/AdditionalSongs/c/d/y.ssc"), Some(extra.join("c/d/y.ssc")));
         assert_eq!(super::song_file(&root, "/Songs/c/d/y.ssc"), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn modifiers_go_where_etterna_reads_them() {
+        let fresh = "<GeneralData>\n<DefaultModifiers/>\n<Guid>x</Guid>\n</GeneralData>";
+        assert_eq!(super::one_modifiers_block(fresh.into()), "<GeneralData>\n<DefaultModifiers>\n</DefaultModifiers>\n<Guid>x</Guid>\n</GeneralData>");
+        let twice = "<GeneralData>\n<DefaultModifiers/>\n<Guid>x</Guid>\n<DefaultModifiers>\n<dance>C820, Hashi</dance>\n</DefaultModifiers>\n</GeneralData>";
+        assert_eq!(super::read_modifiers(twice), "");
+        let fixed = super::one_modifiers_block(twice.into());
+        assert_eq!(fixed.matches("DefaultModifiers>").count(), 2);
+        assert!(super::read_modifiers(&fixed).contains("Hashi"));
     }
 
     #[test]
