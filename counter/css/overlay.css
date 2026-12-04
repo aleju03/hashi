@@ -33,6 +33,15 @@
   align-content: center;
 }
 
+/* the window grows and shrinks under what was opened, so the card stays where it is */
+.overlay .ov.grown:not(.side) {
+  justify-content: flex-start;
+}
+
+.overlay .ov.grown.side {
+  align-content: start;
+}
+
 /* a window too small for the settings scrolls them, under the card's own top line */
 .overlay .ov.view-settings {
   display: flex;
@@ -630,6 +639,18 @@
 /* the play so far, live */
 .ov-live {
   margin-top: 10px;
+}
+
+/* a result's hands opening, as the window grows to them */
+.ov-live.hands-in {
+  animation: ov-hands-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes ov-hands-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
 }
 
 .ov-live .hands {

@@ -49,7 +49,7 @@ const ov = {
   set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, art: true, status: true, live: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
   open: false,
   holding: false,
-  sent: { size: "", through: null, blur: null, open: false },
+  sent: { size: "", through: null, blur: null, open: false, grow: 0 },
   // the settings' height in the window, which it grows to while they're open
   settingsH: 0,
   // the window changing size because it was asked to, not because it was dragged
@@ -61,6 +61,13 @@ const ov = {
   newest: undefined,
   // the last play's id while its row is opened into the full result
   lastOpen: null,
+  // the play whose result shows its hands
+  handsOpen: null,
+  // opened by the player, the card keeps the zoom it had in the box (boxZ) and the window grows to
+  // growH; 0 is the player's box. `shrinking` holds that zoom while the window eases back
+  boxZ: 1,
+  growH: 0,
+  shrinking: false,
   art: { md5: null, src: null },
   card: null,
   seen: new Map(),
@@ -130,6 +137,8 @@ function ovResult(p, map, opened = false) {
   const mods = modList(p.play.mods);
   const r = p.rating;
   const elsewhere = !map || map.md5 !== p.md5;
+  // by hand and column for the play they were opened on, so the next play's result starts closed
+  const hands = !STREAM && !!p.live && ov.set.live && ov.handsOpen === p.id;
   const close = (e) => {
     if (e.target.closest("button")) return;
     ov.lastOpen = null;
@@ -145,10 +154,12 @@ function ovResult(p, map, opened = false) {
       mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: p.play.rate }))),
       // by hand and column only when asked for; on stream nobody clicks, so it shows as set
       p.live && ov.set.live && !STREAM && el("button", {
-        class: `link hands-more${ov.handsOpen ? " on" : ""}`,
-        "aria-expanded": String(!!ov.handsOpen),
+        class: `link hands-more${hands ? " on" : ""}`,
+        "aria-expanded": String(hands),
         onclick: () => {
-          ov.handsOpen = !ov.handsOpen;
+          ov.handsOpen = hands ? null : p.id;
+          // opened again, it eases in again
+          ov.seen.delete(`hands ${p.id}`);
           render();
         },
       }, "Hands")),
@@ -157,7 +168,8 @@ function ovResult(p, map, opened = false) {
         `#${p.rank.position}`, p.rank.total && el("small", {}, ` of ${p.rank.total}`)),
       typeof r?.msd === "number" && el("span", { class: "msd" }, el("b", {}, r.msd.toFixed(2)), ` ${ratingName(p.play.keys)}`),
       r?.dan && snapshot.showDans !== false && danText(r.dan)),
-    p.live && ov.set.live && (STREAM || ov.handsOpen) && ovLive(p.live),
+    p.live && ov.set.live && STREAM && ovLive(p.live),
+    hands && ovLive(p.live, since(`hands ${p.id}`)),
     ["fail", "wait"].includes(status.kind) && status.detail && el("p", { class: "why" }, status.detail));
 }
 
@@ -180,7 +192,8 @@ function ovLast(p) {
 
 const FINGER_SHORT = { thumb: "th", index: "ix", middle: "md", ring: "rg", pinky: "pk" };
 
-function ovLive(live) {
+// `opening`: the result's own hands, eased in from when they were opened
+function ovLive(live, opening = null) {
   const hand = (side, title) => el("span", { class: "hand" },
     el("span", { class: "label" }, title),
     el("b", {}, live.hands[side] == null ? "–" : `${accText(live.hands[side])}%`));
@@ -194,7 +207,7 @@ function ovLive(live) {
     if (!groups.length || groups.at(-1)[0].c.hand !== c.hand) groups.push([]);
     groups.at(-1).push({ c, i });
   });
-  return el("div", { class: "ov-live" },
+  return el("div", { class: `ov-live${opening ? " hands-in" : ""}`, style: opening },
     el("div", { class: "hands" }, hand("left", "Left hand"), hand("right", "Right hand")),
     el("div", { class: "cols" }, groups.map((g) => el("span", { class: "group", style: `flex: ${g.length}` }, g.map(({ c, i }) => column(c, i))))));
 }
@@ -456,10 +469,28 @@ function ovFitBox(card) {
     ...Array.from(card.children, (c) => c.className.replace(/\s*\b(wrap)\b/, "")),
     card.querySelector(".ov-map")?.textContent, card.querySelector(".ov-live .cols")?.childElementCount].join("|");
   let again = false;
-  if (key !== ov.fitKey) {
+  const now = view === "now";
+  const opened = now && !!card.querySelector(".ov-result.opened, .ov-result .ov-live");
+  const box = ov.set.box?.[1] ?? innerHeight;
+  if (now && !opened && ov.sent.grow) ov.shrinking = true;
+  if (ov.shrinking && !ov.sent.grow && (Math.abs(innerHeight - box) < 2 || Date.now() - ov.askedAt > 1500)) ov.shrinking = false;
+  ov.growH = 0;
+  // pinned to the top while the window grows or shrinks under it
+  const held = opened || (now && ov.shrinking);
+  card.classList.toggle("grown", held);
+  if (held) {
+    // what the player opened takes more room at the same size, rather than everything getting smaller
     card.style.height = "";
-    if (view === "now") ovFitNow(card);
-    else if (view === "board") again = ovFitBoard(card);
+    ovSetZoom(card, ov.boxZ);
+    const need = Math.ceil(ovUnzoomed(card, card.getBoundingClientRect().height) * ov.z);
+    if (opened) ov.growH = Math.min(screen.availHeight, Math.max(box, need));
+    ov.fitKey = "";
+  } else if (key !== ov.fitKey) {
+    card.style.height = "";
+    if (view === "now") {
+      ovFitNow(card);
+      ov.boxZ = ov.z;
+    } else if (view === "board") again = ovFitBoard(card);
     else {
       ovSetZoom(card, ovZoomIn(innerWidth / OV_WIDTH));
       ov.settingsH = Math.ceil(ovUnzoomed(card, card.getBoundingClientRect().height) * ov.z);
@@ -482,8 +513,16 @@ function ovWindow() {
   // the settings take the room they need while they're open, then it's the player's box again
   if (ov.open !== ov.sent.open && ov.settingsH) {
     ov.sent.open = ov.open;
+    // the box again once they close, and grown again from there if it was
+    ov.sent.grow = 0;
     ov.askedAt = Date.now();
     windowAction(`overlay-ease/${s.box[0]}x${ov.open ? ov.settingsH : s.box[1]}`);
+  }
+  // so does what the player opens on the card, at the size the card had
+  if (!ov.open && !ov.sent.open && ov.growH !== ov.sent.grow) {
+    ov.sent.grow = ov.growH;
+    ov.askedAt = Date.now();
+    windowAction(`overlay-ease/${s.box[0]}x${ov.growH || s.box[1]}`);
   }
   const blur = s.see >= OV_THIN_SEE;
   if (blur !== ov.sent.blur) {
@@ -614,8 +653,8 @@ if (OVERLAY && !STREAM) {
     if (ov.card && !ov.holding) render();
     const [w, h] = ov.sent.size.split("x").map(Number);
     const same = Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2;
-    // the settings' own size isn't the player's
-    if (Date.now() - ov.askedAt < 800 || same || ov.open || ov.sent.open) return;
+    // the settings' own size isn't the player's, nor one grown for what they opened
+    if (Date.now() - ov.askedAt < 800 || same || ov.open || ov.sent.open || ov.sent.grow || ov.shrinking) return;
     clearTimeout(keep);
     keep = setTimeout(() => {
       ov.set.box = [innerWidth, innerHeight];
