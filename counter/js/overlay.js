@@ -622,7 +622,8 @@ function ovMotion(card, before) {
   }
   for (const k of g.fresh) {
     const n = ovSections(card).find((c) => c.classList[0] === k);
-    if (n) play(n, [{ opacity: 0 }, { opacity: 1 }]);
+    // up to the opacity it has by itself, which the art's isn't 1: the glide stays on it once done
+    if (n) play(n, [{ opacity: 0, offset: 0 }]);
   }
   for (const { node, at: a, z: was } of g.gone) {
     node.classList.add("ov-ghost");
@@ -631,7 +632,7 @@ function ovMotion(card, before) {
     const b = at(node);
     node.style.transform = `translate(${(a.x - b.x) / z}px, ${(a.y - b.y) / z}px) scale(${was / z})`;
     node.getAnimations().forEach((x) => x.cancel());
-    play(node, [{ opacity: 1 }, { opacity: 0 }]);
+    play(node, [{ opacity: 0, offset: 1 }]);
   }
 }
 
