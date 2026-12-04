@@ -178,6 +178,13 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
     v["dan"] = e.primary.as_ref().map(dan).into();
     v["other"] = other.map(dan).into();
     v["msd"] = msd.into();
+    // the site's skillsets for it, each with the patterns under it the chart has, strongest first:
+    // Stream over bracket as { id: "stream", tags: ["bracket"] }. From Etterna's own MSD on an Etterna chart
+    let tiles = match etterna {
+        Some(m) => e.tile_tags_for_msd(&leoblack_ett::OFFICIAL_OUTPUT_ORDER.iter().zip(m).map(|(k, v)| (k.to_string(), v)).collect::<Vec<_>>()),
+        None => e.tile_tags.clone(),
+    };
+    v["tiles"] = tiles.into_iter().map(|(id, tags)| json!({ "id": id, "tags": tags })).collect::<Vec<_>>().into();
     v["msdLn"] = msd_ln.into();
     let mut s = b.st();
     s.dans.done.push_front((key, v.clone()));
@@ -280,6 +287,7 @@ mod tests {
         assert_eq!(status, 200, "{one}");
         assert!(one["msd"].as_f64().is_some_and(|m| m > 10.0), "{one}");
         assert!(one["dan"]["label"].is_string(), "{one}");
+        assert!(one["tiles"][0]["id"].is_string() && one["tiles"][0]["tags"].is_array(), "{one}");
 
         select(1.3, &[]);
         let (_, faster) = super::selected(&b, &md5).await;

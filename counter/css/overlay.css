@@ -302,6 +302,16 @@
   color: var(--osu-f1);
 }
 
+.ov-map .skill {
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* the name above the artist and the numbers, across the card on as many lines as it needs */
 .ov-map.wrap {
   display: grid;
@@ -329,6 +339,16 @@
 
 .ov-map.wrap .by {
   -webkit-line-clamp: 2;
+}
+
+/* the numbers beside the artist and the skillset, whichever is there */
+.ov-map.wrap .skill {
+  grid-column: 1;
+}
+
+.ov-map.wrap:has(.skill) .numbers {
+  grid-row: 2 / span 2;
+  grid-column: 2;
 }
 
 /* as tall as the tallest dan badge, so the card is the same height whatever the map's badge, or none */
@@ -381,7 +401,7 @@
   color: var(--accent);
 }
 
-.ov-map.stale .numbers {
+.ov-map.stale .numbers, .ov-map.stale .skill {
   opacity: 0.4;
 }
 

@@ -289,6 +289,39 @@ function ratingName(keys, ln) {
   return `${ln ? "LN " : ""}${k >= 6 && k <= 8 ? "Prism" : "MSD"}`;
 }
 
+// the patterns under a skillset, as Mania Tracker names them
+const SKILL_TAGS = { bracket: "Bracket", chordstream: "Chordstream", delay: "Delay", chordjack: "Chordjack", speedjack: "Speedjack" };
+
+// the skillsets Mania Tracker files a chart under, as its map pages name and color them
+const SKILLS = {
+  jack: ["Jack", "#ec6a9c"],
+  tech: ["Tech", "#83cf6b"],
+  speed: ["Speed", "#5ab2f2"],
+  stamina: ["Stamina", "#ad6b5d"],
+  stream: ["Stream", "#8f6bd8"],
+  lngeneral: ["General", "#f07474"],
+  lntech: ["Tech", "#83cf6b"],
+  lninverse: ["Inverse", "#c59a5c"],
+  lnrelease: ["Release", "#46c7b8"],
+  lnhybrid: ["All-round", "#f07474"],
+  lntechnical: ["Technical", "#83cf6b"],
+  lnwalls: ["Walls", "#c59a5c"],
+  lnspeed: ["Speed", "#5ab2f2"],
+};
+
+// tech and speed read Tech/Speed, in the first one's color, and a skillset with a pattern under it
+// names the strongest: Stream (Bracket)
+function skillFact(tiles) {
+  const known = (tiles ?? []).filter((t) => SKILLS[t.id]);
+  if (!known.length) return null;
+  const ln = known.every((t) => t.id.startsWith("ln"));
+  const name = known.map((t) => {
+    const tag = SKILL_TAGS[t.tags?.[0]];
+    return tag ? `${SKILLS[t.id][0]} (${tag})` : SKILLS[t.id][0];
+  }).join("/");
+  return el("span", { class: "skill", style: `color: ${SKILLS[known[0].id][1]}` }, ln ? `LN ${name}` : name);
+}
+
 // the map selected in osu!, with its MSD and dan worked out here at its rate
 let picked = null;
 let pickedTimer = 0;
@@ -348,7 +381,8 @@ function pickedMap() {
         el("span", {}, diffName(map.keys, map.version)),
         !d
           ? el("span", { class: "msd" }, el("b", { class: "wait" }), ` ${ratingName(map.keys)}`)
-          : d.msd != null && el("span", { class: "msd" }, el("b", {}, d.msd.toFixed(2)), ` ${ratingName(map.keys, d.msdLn)}${d.rate === 1 ? "" : ` at ${d.rate}x`}`))),
+          : d.msd != null && el("span", { class: "msd" }, el("b", {}, d.msd.toFixed(2)), ` ${ratingName(map.keys, d.msdLn)}${d.rate === 1 ? "" : ` at ${d.rate}x`}`),
+        d && skillFact(d.tiles))),
     showDans && el("div", { class: "dans" }, dans.map((x) => danBadge(x, d.keys))));
 }
 

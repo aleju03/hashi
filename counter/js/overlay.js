@@ -105,11 +105,13 @@ function ovMap(map) {
   const d = picked?.data ?? picked?.last;
   const showDans = snapshot.showDans !== false;
   const dans = d && showDans ? [d.dan, d.other].filter(Boolean) : [];
+  const skill = d && skillFact(d.tiles);
   const above = !STREAM && ov.layout.above;
   return el("div", { class: `ov-map${picked?.data ? "" : " stale"}${above ? " wrap" : ""}`, style: above && `--lines: ${ov.layout.lines}` },
     el("div", { class: "what" },
       el("span", { class: "title" }, map.title ?? "Unknown"),
-      el("span", { class: "by" }, [map.artist, diffName(map.keys, map.version)].filter(Boolean).join(" · "))),
+      el("span", { class: "by" }, [map.artist, diffName(map.keys, map.version)].filter(Boolean).join(" · ")),
+      skill),
     el("div", { class: "numbers" },
       el("span", { class: "msd" },
         !d ? el("b", { class: "wait" }) : d.msd != null && el("b", {}, d.msd.toFixed(2)),

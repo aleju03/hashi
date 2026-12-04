@@ -473,7 +473,11 @@ a.title:focus-visible,
   min-width: 46px;
 }
 
-.picked.stale .msd, .picked.stale .dans {
+.picked .skill {
+  font-weight: 700;
+}
+
+.picked.stale .msd, .picked.stale .skill, .picked.stale .dans {
   opacity: 0.4;
 }
 
