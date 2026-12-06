@@ -3036,6 +3036,7 @@ dependencies = [
  "tauri-runtime",
  "tokio",
  "tray-icon",
+ "webkit2gtk",
  "webview2-com",
  "wgpu",
  "windows",

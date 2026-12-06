@@ -12,10 +12,16 @@ pub const RELAUNCHED: &str = "--relaunched";
 
 fn main() {
     // webkitgtk's dma-buf renderer dies on nvidia under wayland (gdk "Error 71 (Protocol error)"),
-    // set before gtk starts. everyone else keeps it, it's the faster one
+    // set before gtk starts. everyone else keeps it, it's the faster one. so does nvidia from
+    // webkitgtk 2.54: without it a see-through window there draws only what changed in a frame, the
+    // overlay an empty card but for the button under the pointer, and with it 2.54 runs on nvidia
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() && std::path::Path::new("/proc/driver/nvidia").exists() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        // SAFETY: they only return the library's version numbers
+        let webkit = unsafe { (webkit2gtk::ffi::webkit_get_major_version(), webkit2gtk::ffi::webkit_get_minor_version()) };
+        if webkit < (2, 54) {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
