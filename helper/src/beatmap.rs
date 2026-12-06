@@ -62,9 +62,21 @@ fn key_count(cs: f64) -> usize {
     rounded.clamp(1.0, 18.0) as usize
 }
 
+// a convert is a chart made for another mode, played in mania
+pub fn made_for_mania(text: &str) -> bool {
+    let mut general = false;
+    for line in text.split('\n').map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            general = line == "[General]";
+        } else if general && line.starts_with("Mode:") {
+            return parse_int(&line[5..]) as i64 == 3;
+        }
+    }
+    false
+}
+
 pub fn parse_chart(text: &str) -> Result<Chart, String> {
     let mut section = "";
-    let mut mode = 0;
     let mut cs = 4.0;
     let mut od = 8.0;
     let mut notes = vec![];
@@ -76,7 +88,6 @@ pub fn parse_chart(text: &str) -> Result<Chart, String> {
         }
         let value = || line.split(':').nth(1).unwrap_or("").trim();
         match section {
-            "General" if line.starts_with("Mode:") => mode = parse_int(value()) as i64,
             "Difficulty" if line.starts_with("CircleSize:") => cs = parse_float(value()),
             "Difficulty" if line.starts_with("OverallDifficulty:") => od = parse_float(value()),
             "TimingPoints" if line.contains(',') => {
@@ -112,7 +123,7 @@ pub fn parse_chart(text: &str) -> Result<Chart, String> {
             _ => {}
         }
     }
-    if mode != 3 {
+    if !made_for_mania(text) {
         return Err("Only maps made for mania can be analyzed, not converts.".into());
     }
     if notes.is_empty() {
@@ -138,6 +149,8 @@ mod tests {
         assert!(chart.notes[2].is_hold);
         assert_eq!(chart.timing_points.len(), 1);
         assert!(super::parse_chart("[General]\nMode: 0\n[HitObjects]\n64,192,1000,1,0\n").is_err());
+        assert!(super::made_for_mania("[General]\r\nMode:3\r\n"));
+        assert!(!super::made_for_mania("[General]\nAudioFilename: a.mp3\n[Metadata]\nMode: 3\n"));
     }
 
     #[test]

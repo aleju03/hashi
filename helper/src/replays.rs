@@ -345,6 +345,12 @@ async fn attach_replay(b: &Arc<Bridge>, id: &str, file: Fresh) -> Result<(), Str
         queue::fail(b, id, "failed", "chart_changed", "The chart changed while it was being read.");
         return Ok(());
     }
+    // the site refuses converts
+    if !crate::beatmap::made_for_mania(&String::from_utf8_lossy(&chart_bytes)) {
+        log!("drop (not a mania chart): {}", chart_file.file_name().unwrap_or_default().to_string_lossy());
+        queue::remove(b, id);
+        return Ok(());
+    }
     let mut chart = keep_blob(b, &chart_bytes).await?;
     chart.md5 = Some(item.play.beatmap_md5.clone());
     chart.source = Some(chart_file.to_string_lossy().into_owned());
