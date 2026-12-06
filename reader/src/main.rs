@@ -33,6 +33,7 @@ fn main() {
     let mut config = Config::default();
     let mut columns = Columns::default();
     let mut was_playing = false;
+    let mut map_file = None;
     loop {
         let state = reader.state();
         // a new play: the last one's counts go, before its own come in
@@ -44,7 +45,7 @@ fn main() {
         columns.take(&hits);
         let frame = match (state.phase.as_str(), state.snapshot, state.packet) {
             ("healthy", Some(snapshot), Some(packet)) => {
-                let mut raw = frame(&snapshot, packet);
+                let mut raw = frame(&snapshot, packet, &mut map_file);
                 config.fill(&snapshot, &mut raw);
                 columns.fill(&mut raw);
                 // when the song's time was read, for following it live. only in play, it changes with every read
@@ -185,10 +186,16 @@ fn watch_etterna(_: Arc<Mutex<Option<Value>>>, _: Arc<Mutex<EttEvents>>) {}
 
 // what the reader leaves out that Hashi reads: the map's mode and key count, accuracy, whether the
 // results are a replay's, and file paths with this system's separator
-fn frame(snapshot: &Snapshot, mut raw: Value) -> Value {
+// `map_file`: the last map's checksum with its file's mode and key count. as a play ends the reader
+// misses the map for a moment and gives its last good read, which has the map but not its file
+fn frame(snapshot: &Snapshot, mut raw: Value, map_file: &mut Option<(Value, Value, Option<Value>)>) -> Value {
+    let checksum = raw.pointer("/beatmap/checksum").cloned().unwrap_or(Value::Null);
     if let Some(header) = snapshot.beatmap_file.as_ref().map(|f| &f.header) {
-        raw["beatmap"]["mode"] = json!({ "number": header.mode });
-        if let Some(cs) = header.circle_size {
+        *map_file = Some((checksum.clone(), json!(header.mode), header.circle_size.map(|cs| json!(cs))));
+    }
+    if let Some((_, mode, cs)) = map_file.as_ref().filter(|(of, ..)| !checksum.is_null() && *of == checksum) {
+        raw["beatmap"]["mode"] = json!({ "number": mode });
+        if let Some(cs) = cs {
             raw["beatmap"]["stats"]["cs"] = json!({ "original": cs, "converted": cs });
         }
     }
