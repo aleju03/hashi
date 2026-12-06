@@ -319,14 +319,53 @@ mod hypr {
     // blur behind it, but not behind a card with next to no background
     static BLUR: Mutex<bool> = Mutex::new(true);
 
+    // a hyprland set up in lua (0.57 on) takes its dispatchers as lua, and the old words are a syntax
+    // error there: nothing below would reach the card
+    fn lua() -> bool {
+        static LUA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *LUA.get_or_init(|| hyprctl(&["status"]).is_some_and(|s| s.contains("configProvider: lua")))
+    }
+
+    fn prop(a: &str, name: &str, value: f64) -> String {
+        if lua() {
+            format!("dispatch hl.dsp.window.set_prop({{ window = '{a}', prop = '{name}', value = '{value}' }})")
+        } else {
+            format!("dispatch setprop {a} {name} {value}")
+        }
+    }
+
+    fn size(a: &str, w: f64, h: f64) -> String {
+        if lua() {
+            format!("dispatch hl.dsp.window.resize({{ x = {w}, y = {h}, 'exact', window = '{a}' }})")
+        } else {
+            format!("dispatch resizewindowpixel exact {w} {h},{a}")
+        }
+    }
+
+    fn place_at(a: &str, x: f64, y: f64) -> String {
+        if lua() {
+            format!("dispatch hl.dsp.window.move({{ x = {x}, y = {y}, 'exact', window = '{a}' }})")
+        } else {
+            format!("dispatch movewindowpixel exact {x} {y},{a}")
+        }
+    }
+
+    fn on_top(a: &str) -> String {
+        if lua() {
+            format!("dispatch hl.dsp.window.alter_zorder({{ mode = 'top', window = '{a}' }})")
+        } else {
+            format!("dispatch alterzorder top,{a}")
+        }
+    }
+
     // its own corners, so the blur and the window stop where the card does
     fn rounding(a: &str) -> String {
         let zoom = get(&OVERLAY_ZOOM);
-        format!("dispatch setprop {a} rounding {}", (14.0 * zoom).round())
+        prop(a, "rounding", (14.0 * zoom).round())
     }
 
     fn blur(a: &str) -> String {
-        format!("dispatch setprop {a} no_blur {}", u8::from(!get(&BLUR)))
+        prop(a, "no_blur", f64::from(u8::from(!get(&BLUR))))
     }
 
     // hyprland keeps no window above the others for an app, and a click in the game raises it over the
@@ -345,7 +384,7 @@ mod hypr {
         };
         let raise = {
             let control = dir.join(".socket.sock");
-            let command = format!("dispatch alterzorder top,address:{address}");
+            let command = on_top(&format!("address:{address}"));
             move || {
                 use std::io::{Read, Write};
                 if let Ok(mut s) = std::os::unix::net::UnixStream::connect(&control) {
@@ -433,14 +472,14 @@ mod hypr {
             let a = format!("address:{address}");
             // the border first, or taking it away moves the window by its width
             let mut batch = vec![
-                format!("dispatch setprop {a} border_size 0"),
-                format!("dispatch setprop {a} no_shadow 1"),
+                prop(&a, "border_size", 0.0),
+                prop(&a, "no_shadow", 1.0),
                 rounding(&a),
                 blur(&a),
-                format!("dispatch resizewindowpixel exact {width} {height},{a}"),
+                size(&a, width, height),
             ];
             if let Some((x, y)) = at.or(near) {
-                batch.push(format!("dispatch movewindowpixel exact {x} {y},{a}"));
+                batch.push(place_at(&a, x, y));
             }
             set(&ADDRESS, Some(address.clone()));
             hyprctl(&["--batch", &batch.join(" ; ")]);
@@ -456,7 +495,7 @@ mod hypr {
         std::thread::spawn(move || {
             let Some((address, (x, y))) = find("Hashi overlay") else { return };
             let a = format!("address:{address}");
-            hyprctl(&["--batch", &format!("dispatch resizewindowpixel exact {w} {h},{a} ; dispatch movewindowpixel exact {x} {y},{a} ; {}", rounding(&a))]);
+            hyprctl(&["--batch", &[size(&a, w, h), place_at(&a, x, y), rounding(&a)].join(" ; ")]);
         });
     }
 
