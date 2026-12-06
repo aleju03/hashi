@@ -170,7 +170,7 @@ impl ReaderState {
             "live": self.live,
             "etterna": self.etterna.as_ref().map(|e| {
                 let mut v = etterna_public(e);
-                if v["screen"] == "play" {
+                if v["screen"] == "play" || v["screen"] == "results" {
                     v["live"] = json!(self.ett_live);
                 }
                 v
@@ -679,6 +679,14 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
             b.broadcast();
         }
 
+        // the play's hands stay up on its own results, as they were at its end
+        let ended = state == "resultScreen"
+            && match t.prev_state.as_deref() {
+                Some("play") => t.last_play.as_ref().is_some_and(|p| p.whose == "playing"),
+                Some("resultScreen") => t.own_results,
+                _ => false,
+            };
+        let live = if ended { t.last_play.as_ref().and_then(|p| p.live.clone()) } else { live };
         // a few times a second is enough to watch, each one redraws the page
         if t.live != live {
             let edge = live.is_none() || t.live.is_none();
@@ -1111,6 +1119,25 @@ mod tests {
         assert!(sent.iter().all(|m| m.starts_with("event: live
 data: ")));
         assert!(sent[0].contains("\"judged\":1") && sent[1].contains("\"judged\":2"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn hands_stay_on_the_plays_results() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        let mut f = frame("stable", "play", 91_000.0);
+        f["play"]["columns"] = json!([[5, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]);
+        super::on_frame(&b, f);
+        let judged = |b: &std::sync::Arc<crate::Bridge>| b.st().reader.live.as_ref().map(|l| l["judged"].clone());
+        assert_eq!(judged(&b), Some(json!(5)));
+        super::on_frame(&b, frame("stable", "resultScreen", 91_500.0));
+        super::on_frame(&b, frame("stable", "resultScreen", 91_500.0));
+        assert_eq!(judged(&b), Some(json!(5)));
+        super::on_frame(&b, frame("stable", "selectPlay", 0.0));
+        assert_eq!(judged(&b), None);
+        // a score opened from song select isn't the play's
+        super::on_frame(&b, frame("stable", "resultScreen", 0.0));
+        assert_eq!(judged(&b), None);
         std::fs::remove_dir_all(dir).ok();
     }
 

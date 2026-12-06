@@ -100,6 +100,7 @@ function ovSave(change = () => {}) {
 
 const ovEtterna = () => etternaShown(snapshot?.reader);
 const ovPlaying = () => (ovEtterna() ? snapshot.reader.etterna.screen === "play" : snapshot?.reader.state === "play");
+const ovResults = () => (ovEtterna() ? snapshot.reader.etterna.screen === "results" : snapshot?.reader.state === "resultScreen");
 
 // the selected map's background, swapped in once it's loaded so the card never shows it half drawn
 function ovArt(map) {
@@ -224,7 +225,8 @@ function ovNow(map) {
   const playing = ovPlaying();
   const fresh = !playing && ovFresh(last);
   const ett = ovEtterna();
-  const live = playing && ov.set.live && (ett ? snapshot.reader.etterna.live : snapshot.reader.live);
+  // the hands stay until the play's results close, the last play comes after
+  const live = (playing || ovResults()) && ov.set.live && (ett ? snapshot.reader.etterna.live : snapshot.reader.live);
   const empty = ett ? "Pick a chart in Etterna to see it here." : snapshot.reader.osu ? "Select a mania map in osu! to see it here." : "Open osu! to see your map here.";
   return [
     map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty),
