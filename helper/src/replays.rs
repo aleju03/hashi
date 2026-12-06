@@ -351,7 +351,11 @@ async fn attach_replay(b: &Arc<Bridge>, id: &str, file: Fresh) -> Result<(), Str
     log!("chart {} matched", chart_file.file_name().unwrap_or_default().to_string_lossy());
 
     // the reader's mods can be off, a lazer play's speed is only in the replay
-    let mods = osr::parse_replay(&bytes).ok().map(|r| crate::analysis::replay_mods(&r, lazer));
+    let parsed = osr::parse_replay(&bytes).ok();
+    let mods = parsed.as_ref().map(|r| crate::analysis::replay_mods(r, lazer));
+    // stable's results screen can be read off the wrong object and lazer's can come too late, the
+    // replay has the real counts
+    let accuracy = parsed.as_ref().and_then(|r| replay_accuracy(r, lazer));
     update(b, id, |i| {
         i.replay = Some(replay);
         if let Some(name) = &header.player_name {
@@ -360,6 +364,10 @@ async fn attach_replay(b: &Arc<Bridge>, id: &str, file: Fresh) -> Result<(), Str
         if let Some((names, rate)) = mods {
             i.play.mods = names;
             i.play.rate = rate;
+        }
+        let missing = i.play.accuracy.as_f64().is_none_or(|a| a <= 0.0);
+        if let Some(acc) = accuracy.filter(|_| !lazer || missing) {
+            i.play.accuracy = acc.into();
         }
         i.chart = Some(chart);
         i.phase = if i.practice {
@@ -382,6 +390,14 @@ async fn attach_replay(b: &Arc<Bridge>, id: &str, file: Fresh) -> Result<(), Str
     let (b2, id2) = (b.clone(), id.to_string());
     b.spawn(async move { crate::goals::on_play(&b2, &id2).await });
     Ok(())
+}
+
+fn replay_accuracy(r: &osr::Replay, lazer: bool) -> Option<f64> {
+    use crate::judge::Mode;
+    let [n300, n100, n50, geki, katu, miss] = r.counts;
+    let counts = [0, geki, n300, katu, n100, n50, miss];
+    let mode = if lazer { Mode::Lazer } else if r.mods & (1 << 29) != 0 { Mode::StableV2 } else { Mode::Stable };
+    (counts.iter().sum::<u32>() > 0).then(|| crate::judge::accuracy(&counts, mode))
 }
 
 fn update(b: &Arc<Bridge>, id: &str, f: impl FnOnce(&mut Item)) {
@@ -629,7 +645,7 @@ fn events_background(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{closest_replay, md5_hex, search_songs, Fresh};
+    use super::{closest_replay, md5_hex, replay_accuracy, search_songs, Fresh};
     use crate::types::Item;
 
     const MD5: &str = "0123456789abcdef0123456789abcdef";
@@ -694,5 +710,15 @@ mod tests {
         let (found, _, _) = search_songs(&songs, &md5, Some(stale), Some(1), Some("Pack".into()), index).unwrap();
         assert_eq!(found, Some(want));
         std::fs::remove_dir_all(&songs).unwrap();
+    }
+
+    #[test]
+    fn accuracy_comes_from_the_replay_counts() {
+        let replay = |mods| crate::osr::Replay { mode: 3, mods, counts: [246, 3, 0, 769, 27, 2], rows: vec![], lazer: None };
+        assert!((replay_accuracy(&replay(0), false).unwrap() - 98.7584).abs() < 1e-4);
+        let v2 = replay_accuracy(&replay(1 << 29), false).unwrap();
+        assert!(v2 < replay_accuracy(&replay(0), false).unwrap());
+        assert_eq!(replay_accuracy(&replay(0), true), Some(v2));
+        assert_eq!(replay_accuracy(&crate::osr::Replay { mode: 3, mods: 0, counts: [0; 6], rows: vec![], lazer: None }, false), None);
     }
 }
