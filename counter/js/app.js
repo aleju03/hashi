@@ -156,9 +156,7 @@ function home(c, host) {
             el("p", { class: "say" }, snapshot.sendPlays ? "No plays yet." : "Sending plays is off."),
             el("p", { class: "lead" }, snapshot.sendPlays
               ? "Finish a map and it shows up here."
-              : snapshot.analysis
-                ? "The maps you finish stay off your profile, but still show up here with their analysis."
-                : "The maps you finish stay off your profile. Turn it back on in the settings."),
+              : `The maps you finish stay off your profile, but still show up here${snapshot.analysis ? " with their analysis" : ""}.`),
             waiting(), el("i"), el("i"), el("i"))]);
 }
 

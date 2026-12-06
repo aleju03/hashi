@@ -317,9 +317,6 @@ pub(crate) fn prepare(root: &Path, eval: &Value, since_ms: i64, wait: bool) -> R
 
 // Etterna went from a play to its results: `eval` is what the reader read there
 pub(crate) async fn finished(b: &Arc<Bridge>, eval: Value, since_ms: i64) {
-    if b.st().sends_no_plays() {
-        return log!("etterna: skip (sending plays is off)");
-    }
     let Some(root) = super::locate() else { return log!("etterna: skip (Etterna's folder not found)") };
     let song = eval.pointer("/song/title").and_then(Value::as_str).unwrap_or_default().to_string();
     let p = match tokio::task::spawn_blocking(move || prepare(&root, &eval, since_ms, true)).await {
@@ -344,7 +341,8 @@ pub(crate) async fn finished(b: &Arc<Bridge>, eval: Value, since_ms: i64) {
             return;
         }
         let binding = crate::game::binding(&st);
-        let unbound = binding.is_none();
+        let kept = st.sends_no_plays();
+        let unbound = binding.is_none() && !kept;
         let live = st.reader.etterna_live();
         st.queue.items.push(Item {
             id: format!("cbt-{}", uuid::Uuid::new_v4()),
@@ -371,7 +369,7 @@ pub(crate) async fn finished(b: &Arc<Bridge>, eval: Value, since_ms: i64) {
                 result_created_at: Value::Null,
                 etterna: Some(p.etterna.clone()),
             },
-            phase: if unbound { "unbound".into() } else { "send".into() },
+            phase: if kept { "kept".into() } else if unbound { "unbound".into() } else { "send".into() },
             replay: Some(replay_blob),
             chart: Some(chart_blob),
             submission_id: None,
@@ -385,7 +383,7 @@ pub(crate) async fn finished(b: &Arc<Bridge>, eval: Value, since_ms: i64) {
             held_from: None,
             on_hold: false,
             practice: false,
-            kept: false,
+            kept,
             live,
         });
     }

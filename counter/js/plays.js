@@ -137,6 +137,7 @@ function playRow(p) {
   const mods = modList(p.play.mods);
   const holdable = !p.practice && ["waiting_replay", "send"].includes(p.phase);
   const removable = holdable || ["held", "failed", "unbound"].includes(p.phase);
+  const sendable = p.sendable && snapshot.sendPlays;
   const play = (what) => () => action(`plays/${encodeURIComponent(p.id)}/${what}`);
 
   const name = `${p.play.artist ?? ""} - ${chartName(p.play)}`;
@@ -153,6 +154,7 @@ function playRow(p) {
         acc && el("span", {}, acc)),
       (status.detail || removable) && el("span", { class: "detail" }, status.detail && el("span", {}, status.detail),
         holdable && el("button", { class: "link act", disabled: slow, onclick: play(p.onHold ? "send" : "hold") }, p.onHold ? "Send" : "Hold"),
+        sendable && el("button", { class: "link act", disabled: slow, onclick: play("send") }, "Send"),
         removable && el("button", { class: "link act", disabled: slow, onclick: play("remove") }, "Remove")),
       rating(p),
     ),

@@ -67,6 +67,32 @@ pub(crate) fn hold(b: &Arc<Bridge>, id: &str, on: bool) -> bool {
     true
 }
 
+// the site refuses a play that reaches it more than 72 hours after it was made
+const SEND_LATER_MS: i64 = 72 * 3_600_000;
+
+fn sendable(item: &Item) -> bool {
+    item.phase == "kept" && item.binding.is_some() && now_ms() - item.detected_at_ms < SEND_LATER_MS
+}
+
+// only a play seen to finish here, under the account it was played on: never a file picked afterwards
+pub(crate) fn send_kept(b: &Arc<Bridge>, id: &str) -> bool {
+    {
+        let mut s = b.st();
+        if s.sends_no_plays() {
+            return false;
+        }
+        let Some(item) = s.queue.get_mut(id).filter(|i| sendable(i)) else { return false };
+        item.kept = false;
+        item.phase = "send".into();
+        item.next_attempt_at = 0;
+        log!("{}: wasn't sent while sending was off, sending it now", title(item));
+    }
+    b.save_queue_later();
+    b.broadcast();
+    wake_queue(b, 0);
+    true
+}
+
 fn retry_delay(attempts: u32) -> i64 {
     const STEPS: [i64; 6] = [5_000, 15_000, 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
     STEPS[(attempts as usize).min(STEPS.len() - 1)]
@@ -628,6 +654,7 @@ pub(crate) fn public_item(item: &Item, origin: &str, username: Option<&str>) -> 
         "phase": item.phase,
         "onHold": item.on_hold,
         "practice": item.practice,
+        "sendable": sendable(item),
         "retryAt": if item.error.as_ref().is_some_and(|e| e.code == "retrying") { Some(item.next_attempt_at) } else { None },
         "receipt": r.map(|r| json!({
             "state": r.get("state"),
@@ -948,6 +975,40 @@ mod tests {
             }
         }
         println!("receipt: {}", item.receipt.unwrap_or_default());
+    }
+
+    #[tokio::test]
+    async fn a_kept_play_is_sent_later_only_as_it_was_captured() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        let item = |id: &str, age_h: i64, more: serde_json::Value| {
+            let mut v = json!({
+                "id": id, "capturedAt": "", "phase": "kept", "kept": true, "play": { "beatmapMd5": "m" },
+                "detectedAtMs": crate::now_ms() - age_h * 3_600_000,
+                "binding": { "issuer": "i", "environment": "e", "userId": 1, "installationId": "x" },
+            });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<crate::types::Item>(v).unwrap()
+        };
+        b.st().queue.items = vec![
+            item("fresh", 1, json!({})),
+            item("old", 73, json!({})),
+            item("unbound", 1, json!({ "binding": null })),
+            item("practice", 1, json!({ "phase": "practice", "practice": true, "kept": false })),
+            item("waiting", 1, json!({ "phase": "waiting_replay" })),
+        ];
+        b.st().config.settings.get_or_insert_with(Default::default).presence_only = true;
+        assert!(!super::send_kept(&b, "fresh"), "sending is still off");
+        b.st().config.settings.get_or_insert_with(Default::default).presence_only = false;
+        for id in ["old", "unbound", "practice", "waiting", "nothing"] {
+            assert!(!super::send_kept(&b, id), "{id}");
+        }
+        assert!(super::send_kept(&b, "fresh"));
+        let s = b.st();
+        let sent = s.queue.items.iter().find(|i| i.id == "fresh").unwrap();
+        assert_eq!((sent.phase.as_str(), sent.kept), ("send", false));
+        assert_eq!(s.queue.items.iter().filter(|i| i.phase == "send").count(), 1);
+        drop(s);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

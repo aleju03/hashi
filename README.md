@@ -60,7 +60,8 @@ Each finished map appears at the top of the list and gets a stamp once Mania Tra
 along with where it placed on the map's leaderboard. Click a play to open it on Mania Tracker, or
 its rank to see the map's leaderboard, which you can narrow to a country or your friends, or search
 for a player. While you're picking a song, the podium button next to the gear opens the selected
-map's leaderboard. A play that hasn't been sent yet can be held back or removed.
+map's leaderboard. A play that hasn't been sent yet can be held back or removed. A play finished
+while sending was off stays in the list, and once sending is back on it can still be sent for 3 days.
 
 The chart icon next to a play's time opens its analysis, worked out on your computer from the
 replay: how early or late you hit and let go of long notes, each finger's and each hand's accuracy,

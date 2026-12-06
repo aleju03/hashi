@@ -707,7 +707,8 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         }
         // /plays/<id>/hold, /plays/<id>/send
         if let Some((id, what)) = path.strip_prefix("/plays/").and_then(|r| r.rsplit_once('/')).filter(|(_, w)| ["hold", "send"].contains(w)) {
-            return if queue::hold(b, id, what == "hold") { json(200, &b.snapshot()) } else { empty(404) };
+            let done = queue::hold(b, id, what == "hold") || (what == "send" && queue::send_kept(b, id));
+            return if done { json(200, &b.snapshot()) } else { empty(404) };
         }
         // /plays/<id>/remove
         if let Some(id) = path.strip_prefix("/plays/").and_then(|r| r.strip_suffix("/remove")) {

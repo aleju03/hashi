@@ -876,10 +876,6 @@ fn on_play_finished(b: &Arc<Bridge>, finish: PendingFinish, rs: Option<Value>) {
     let item = {
         let mut s = b.st();
         let kept = s.sends_no_plays() && !practice;
-        if kept && !s.analyzes() {
-            drop(s);
-            return log!("skip (sending plays is off): {label}");
-        }
         let binding = binding(&s);
         let item = Item {
             id: format!("cbt-{}", uuid::Uuid::new_v4()),

@@ -240,7 +240,7 @@ function sharing() {
     switchButton(on, title, () => action(`sharing/${next}`), slow || (!on && !can)));
   const l = snapshot.live;
   return [
-    row("Send my plays", plays, true, choice(!plays, live), !plays && `Off. The maps you finish aren't sent${snapshot.analysis ? ", only analyzed here" : ""}.`, ""),
+    row("Send my plays", plays, true, choice(!plays, live), !plays && "Off. The maps you finish stay here, and can still be sent for 3 days.", ""),
     row("Rich presence on Mania Tracker", live, liveAvailable, choice(plays, !live),
       live ? liveNote : p.status === "unsupported" && liveNote, live ? ` is-${p.status}` : ""),
     l && el("div", { class: `setting${l.enabled ? ` is-${l.status}` : ""}` },
