@@ -1025,6 +1025,21 @@ pub struct FrameRead {
     pub snapshot: Snapshot,
 }
 
+// the type of a play's Score object. For a moment after a play the results slot holds an object of
+// another type, its bytes read as 49024 300s and a GOOD
+#[cfg(any(windows, target_os = "linux"))]
+static SCORE_TYPE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
+// a results object counts once it's the type the last play's score was, or when no play was seen yet
+#[cfg(any(windows, target_os = "linux"))]
+fn is_score(target: &win::Target, object: u32) -> bool {
+    let known = *SCORE_TYPE.lock().unwrap_or_else(|e| e.into_inner());
+    match known.filter(|(pid, _)| *pid == target.pid) {
+        Some((_, kind)) => win::read_u32(target, object).ok() == Some(kind),
+        None => true,
+    }
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 pub fn read_frame(
     target: &win::Target,
@@ -1133,6 +1148,11 @@ pub fn read_frame(
                     snapshot.hits_candidates_complete = in_game.hits_candidates_complete;
                     snapshot.retries = in_game.retries;
                     snapshot.play_mode = in_game.mode;
+                    if snapshot.is_play_state() && in_game.hits_candidates_complete {
+                        if let Some(kind) = in_game.score_base.and_then(|score| win::read_u32(target, score).ok()) {
+                            *SCORE_TYPE.lock().unwrap_or_else(|e| e.into_inner()) = Some((target.pid, kind));
+                        }
+                    }
                     // the play's own score names its player too: someone else's is spectating or
                     // their replay, the same check as the results below
                     if snapshot.is_play_state() {
@@ -1163,7 +1183,10 @@ pub fn read_frame(
                         degraded.push("play.mods".to_string());
                     }
                 }
-                let result = stable::read_result_with_topo(target, ruleset, topo);
+                let mut result = stable::read_result_with_topo(target, ruleset, topo);
+                if result.result_base.is_some_and(|r| !is_score(target, r)) {
+                    result = Default::default();
+                }
                 snapshot.result_base = result.result_base;
                 snapshot.result_mods_mask = result.result_mods_mask;
                 snapshot.result_seed = result.seed;
