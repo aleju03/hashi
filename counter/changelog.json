@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.2.1",
+    "date": "2026-12-06",
+    "changes": [
+      { "kind": "new", "text": "Added a Send button for unsent plays" },
+      { "kind": "fixed", "text": "Plays stuck retrying after playing converts or the Offset Wizard" },
+      { "kind": "fixed", "text": "Wrong accuracy on some plays" },
+      { "kind": "fixed", "text": "See-through windows not working with NVIDIA on Linux" }
+    ]
+  },
+  {
     "version": "1.2.0",
     "date": "2026-12-04",
     "changes": [
