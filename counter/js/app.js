@@ -230,7 +230,7 @@ function draw() {
   }
 
   if (atHome) {
-    app.append(el("div", { class: "ground" }, home(c, host), shore(settingsOpen && !c.supporter, bottleVersion(), sentBottle())));
+    app.append(el("div", { class: "ground" }, home(c, host), shore(settingsOpen && !c.supporter, sentBottle())));
     const view = settingsOpen ? (ettPage ? "etterna" : "settings") : notesOpen ? "notes" : reportOpen ? "report" : goalsOpen ? "goals" : profilePage ? "profile" : skinPage ? "skin" : cutter ? "cut" : board ? "board" : maker ? "maker" : trainer ? "trainer" : analysis ? `analysis ${analysis.id}` : "plays";
     document.documentElement.classList.toggle("roomy", !!(analysis || skinPage || cutter || (settingsOpen && ettPage)) && ROOMY.matches);
     if (view !== shownView) (document.documentElement.classList.contains("framed") ? app : document.scrollingElement).scrollTop = 0;

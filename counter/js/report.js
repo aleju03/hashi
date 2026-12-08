@@ -3,6 +3,7 @@ let reportOpen = false;
 const REPORT_DRAFT = "hashi-report-draft";
 const REPORT_MIN = 10;
 const BOTTLE_DRIFT_MS = 7000;
+const BOB_BOTTLE_MS = 2800;
 let report = null;
 
 const CLIP_GLYPH = `<path d="M9.5 4.5 5 9q-1.6 1.6-3.2 0t0-3.2L7.6.2q1.1-1.1 2.2 0t0 2.2L4.4 7.8q-.5.5-1 0t0-1L8 2.2"/>`;

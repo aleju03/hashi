@@ -1,10 +1,7 @@
-// what's new, from changelog.json, newest first. after an update a bottle washes up on the shore with it
+// what's new, from changelog.json, newest first
 let notes = [];
 let notesOpen = false;
 let notesAt = 0;
-let uncorkAt = 0;
-const UNCORK_MS = 420;
-const BOB_BOTTLE_MS = 2800;
 const NOTE_KINDS = [["new", "New"], ["fixed", "Fixed"], ["changed", "Changed"]];
 const NOTE_GLYPHS = {
   new: `<path class="fill" d="M7 .8q1 5.2 6.2 6.2Q8 8 7 13.2 6 8 .8 7 6 6 7 .8z"/>`,
@@ -33,15 +30,9 @@ function shownNotes() {
   return notes.filter((n) => !newer(n.version, thisVersion()));
 }
 
-function bottleVersion() {
-  if (!snapshot.unreadNotes || settingsOpen || notesOpen || reportOpen) return null;
-  return notes.find((n) => n.version === thisVersion())?.version;
-}
-
 function openNotes() {
   notesOpen = true;
   notesAt = Date.now();
-  uncorkAt = 0;
   settingsOpen = reportOpen = false;
   analysis = maker = null;
   dropTrainer();
@@ -49,39 +40,12 @@ function openNotes() {
   skinPage = profilePage = null;
   board = null;
   clearTimeout(boardTimer);
-  if (snapshot.unreadNotes) action("notes/read");
   render();
 }
 
 function closeNotes() {
   notesOpen = false;
   render();
-}
-
-function uncork() {
-  if (uncorkAt) return;
-  if (STILL.matches) return openNotes();
-  uncorkAt = Date.now();
-  render();
-  setTimeout(openNotes, UNCORK_MS);
-}
-
-function bottle(version) {
-  const popped = uncorkAt ? ` style="animation-delay: -${Date.now() - uncorkAt}ms"` : "";
-  const node = el("button", { class: `bottle${uncorkAt ? " uncorked" : ""}`, title: `What's new in Hashi ${version}`, onclick: uncork });
-  node.innerHTML = `<svg viewBox="0 0 104 60" width="104" height="60" aria-hidden="true"><g class="ink">
-    <g class="ripples" style="${loop(BOB_BOTTLE_MS)}"><path d="M2 51q4-3 8 0t8 0"/><path d="M82 51q4-3 8 0t8 0"/></g>
-    <g class="float" style="${loop(BOB_BOTTLE_MS)}"><g transform="rotate(-14 50 36)">
-      <path class="glass" d="M26 26h32q6 0 9 5h10v10H67q-3 5-9 5H26q-8 0-8-10t8-10z"/>
-      <rect class="paper" x="25" y="31" width="32" height="10" rx="2"/>
-      <path class="ribbon" d="M41 31v10"/>
-      <path class="glint" d="M25 29.5q5-1.5 12-1.5"/>
-      <rect class="cork" x="77" y="32" width="8" height="8" rx="2"${popped}/>
-    </g></g>
-    <path class="glimmer" d="M91 14l3-5M96 21l5-1M85 10l-1-5" style="${loop(1800)}"/>
-  </g></svg>`;
-  node.append(el("span", { class: "bottle-say" }, "What's new in ", el("b", {}, version)));
-  return node;
 }
 
 function noteDate(n, form) {

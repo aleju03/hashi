@@ -609,10 +609,6 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
                 Err(message) => json(400, &serde_json::json!({ "error": message })),
             };
         }
-        if path == "/notes/read" {
-            let ok = b.read_notes().await;
-            return saved(b, ok);
-        }
         // /practice/<play id>?from=58&to=66&repeats=4&slowest=0.85&lead=2&goal=96.9
         if let Some(id) = path.strip_prefix("/practice/") {
             let Some(options) = practice::Options::from_query(req.uri().query().unwrap_or("")) else { return empty(400) };

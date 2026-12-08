@@ -201,10 +201,68 @@
   color: #fff;
 }
 
-/* leaves from where the incoming one washes up */
-.bottle.away {
-  cursor: default;
+.bottle {
+  position: absolute;
+  left: 50%;
+  top: -15px;
+  transform: translateX(-50%);
   pointer-events: none;
+}
+
+.bottle svg {
+  display: block;
+  overflow: visible;
+}
+
+.bottle .glass {
+  fill: var(--osu-b5);
+  fill-opacity: 0.55;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.bottle .paper {
+  fill: #fff;
+}
+
+.bottle .ribbon {
+  fill: none;
+  stroke: var(--osu-pink);
+  stroke-width: 3;
+}
+
+.bottle .glint {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0.6;
+}
+
+.bottle .cork {
+  fill: var(--osu-b1);
+  stroke: var(--ink);
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bottle .float {
+  transform-origin: 50px 46px;
+  animation: bottle-bob ease-in-out infinite;
+}
+
+@keyframes bottle-bob {
+  0%, 100% {
+    transform: rotate(4deg);
+  }
+  50% {
+    transform: translateY(3px) rotate(-4deg);
+  }
+}
+
+.bottle.away {
   animation-name: drift-away;
   animation-timing-function: cubic-bezier(0.3, 0, 0.7, 1);
   animation-fill-mode: both;

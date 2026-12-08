@@ -146,7 +146,7 @@ function support() {
   return el("span", { class: "support-dock" }, node, link({ class: "support-say" }, "Become a supporter"));
 }
 
-function shore(boat = false, adrift = null, away = null) {
+function shore(boat = false, away = null) {
   const node = el("div", { class: "shore" });
   const width = Math.max(innerWidth, 400);
   // as wide as the window could ever get
@@ -167,7 +167,6 @@ function shore(boat = false, adrift = null, away = null) {
     </svg>
   </g></svg>`;
   if (boat) node.append(support());
-  if (adrift) node.append(bottle(adrift));
   if (away) node.append(away);
   return node;
 }

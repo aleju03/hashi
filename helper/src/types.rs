@@ -83,9 +83,6 @@ pub struct Settings {
     pub theme_hue: Option<u16>,
     #[serde(default, rename = "themeSat", skip_serializing_if = "Option::is_none")]
     pub theme_sat: Option<u8>,
-    // the version whose changelog was read. unset on configs from before the changelog, so those see it
-    #[serde(default, rename = "notesRead", skip_serializing_if = "Option::is_none")]
-    pub notes_read: Option<String>,
     #[serde(default, rename = "guideRead", skip_serializing_if = "std::ops::Not::not")]
     pub guide_read: bool,
     // the finger on each column, by key count ("4": ["ring", "index", "index", "middle"]). unset is the usual layout
