@@ -126,10 +126,14 @@ function update() {
       el("button", { class: "key go", disabled: slow, onclick: () => action("update/install") }, "Try again"),
       el("button", { class: "link", disabled: slow, onclick: () => action("update/download") }, "Download"));
   }
-  return el("div", { class: "pinned" },
+  const changes = NOTE_KINDS.flatMap(([kind]) => (u.changes ?? []).filter((c) => c.kind === kind));
+  return el("div", { class: "pinned news" },
     el("p", {}, "Hashi ", version, " is out."),
-    el("button", { class: "key go", disabled: slow, onclick: getUpdate }, u.install ? "Update" : "Download"),
-    el("button", { class: "link", disabled: slow, onclick: () => action("update/later") }, "Later"));
+    changes.length > 0 && el("ul", { class: "changes" }, changes.map((c) => change(c))),
+    el("div", { class: "row" },
+      el("button", { class: "key go", disabled: slow, onclick: getUpdate }, u.install ? "Update" : "Download"),
+      el("button", { class: "link", disabled: slow, onclick: () => action("update/later") }, "Later"),
+      el("a", { class: "link page", href: u.page, target: "_blank", rel: "noreferrer" }, "Release on GitHub")));
 }
 
 let settingsOpen = false;

@@ -446,6 +446,37 @@
   margin-right: 6px;
 }
 
+.pinned.news {
+  display: block;
+  padding: 11px 14px 10px;
+}
+
+.pinned.news .changes {
+  max-height: 236px;
+  margin: 6px 0 0;
+  overflow-y: auto;
+}
+
+.pinned.news .changes::-webkit-scrollbar {
+  width: 6px;
+}
+
+.pinned.news .changes::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: var(--osu-b1);
+}
+
+.pinned.news .row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 9px;
+}
+
+.pinned.news .page {
+  margin: 0 0 0 auto;
+}
+
 .pinned .why {
   display: block;
   margin-top: 2px;

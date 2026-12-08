@@ -18,6 +18,9 @@ pub trait Updater: Send + Sync {
 
 pub const LATEST_FILE: &str = "/hashi/latest.json";
 const DOWNLOAD_PAGE: &str = "/hashi";
+const RELEASES: &str = "https://github.com/aleju03/hashi/releases/tag";
+const MAX_CHANGES: usize = 40;
+const MAX_CHANGE_CHARS: usize = 240;
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_BYTES: usize = 64 * 1024;
@@ -27,6 +30,8 @@ type Version = (u32, u32, u32);
 #[derive(Default)]
 pub(crate) struct UpdateState {
     pub available: Option<String>,
+    // what it changes, to read before taking it
+    pub changes: Vec<Value>,
     // "later" hides it until the next start, or a newer one than that
     pub dismissed: bool,
     // installing: "downloading", "installing" or "failed"
@@ -42,6 +47,8 @@ impl UpdateState {
         let percent = self.total.filter(|t| *t > 0).map(|t| (self.done * 100 / t).min(100));
         json!({
             "version": v,
+            "changes": self.changes,
+            "page": format!("{RELEASES}/v{v}"),
             "dismissed": self.dismissed,
             "install": can_install,
             "step": self.step,
@@ -58,7 +65,24 @@ fn parse(v: &str) -> Option<Version> {
     parts.next().is_none().then_some(version)
 }
 
-async fn latest(b: &Arc<Bridge>) -> Result<Version, String> {
+// the release's notes as its workflow writes them from the changelog: "### Fixed" over one "- line" each
+fn changes(notes: &str) -> Vec<Value> {
+    let mut kind = None;
+    let mut found = vec![];
+    for line in notes.lines().map(str::trim) {
+        if let Some(heading) = line.strip_prefix('#') {
+            let heading = heading.trim_start_matches('#').trim().to_ascii_lowercase();
+            kind = ["new", "fixed", "changed"].into_iter().find(|k| *k == heading);
+        } else if let (Some(kind), Some(text)) = (kind, line.strip_prefix("- ").map(str::trim).filter(|t| !t.is_empty())) {
+            let text: String = text.chars().take(MAX_CHANGE_CHARS).collect();
+            found.push(json!({ "kind": kind, "text": text }));
+        }
+    }
+    found.truncate(MAX_CHANGES);
+    found
+}
+
+async fn latest(b: &Arc<Bridge>) -> Result<(Version, Vec<Value>), String> {
     let url = format!("{}{LATEST_FILE}", b.env.origin);
     let mut res = b
         .client()
@@ -79,7 +103,8 @@ async fn latest(b: &Arc<Bridge>) -> Result<Version, String> {
         }
     }
     let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-    v.get("version").and_then(Value::as_str).and_then(parse).ok_or_else(|| "no version in it".into())
+    let version = v.get("version").and_then(Value::as_str).and_then(parse).ok_or("no version in it")?;
+    Ok((version, v.get("notes").and_then(Value::as_str).map(changes).unwrap_or_default()))
 }
 
 pub(crate) fn watch_updates(b: &Arc<Bridge>) {
@@ -93,13 +118,14 @@ pub(crate) fn watch_updates(b: &Arc<Bridge>) {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
             match latest(&b2).await {
-                Ok(v) => {
+                Ok((v, changes)) => {
                     let newer = (v > current).then(|| format!("{}.{}.{}", v.0, v.1, v.2));
                     let changed = {
                         let mut s = b2.st();
                         let changed = s.update.available != newer;
                         if changed {
                             s.update.available = newer.clone();
+                            s.update.changes = changes;
                             s.update.dismissed = false;
                         }
                         changed
@@ -178,6 +204,22 @@ pub(crate) fn dismiss(b: &Arc<Bridge>) {
 #[cfg(test)]
 mod tests {
     use super::parse;
+    use serde_json::json;
+
+    #[test]
+    fn release_notes() {
+        let notes = "### New\n- Added a thing\n\n### Fixed\n-  Plays stuck  \n- \n* not a line\nNor this\n## Other\n- dropped\n#changed\n- Moved it\n";
+        assert_eq!(
+            super::changes(notes),
+            [json!({ "kind": "new", "text": "Added a thing" }), json!({ "kind": "fixed", "text": "Plays stuck" }), json!({ "kind": "changed", "text": "Moved it" })]
+        );
+        assert!(super::changes("See the assets below to download and install this version.").is_empty());
+        assert!(super::changes("- no heading over it").is_empty());
+        let long = format!("# New\n- {}\n{}", "é".repeat(500), "- x\n".repeat(100));
+        let found = super::changes(&long);
+        assert_eq!(found.len(), super::MAX_CHANGES);
+        assert_eq!(found[0]["text"].as_str().unwrap().chars().count(), super::MAX_CHANGE_CHARS);
+    }
 
     #[test]
     fn versions() {

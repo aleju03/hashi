@@ -60,6 +60,18 @@ jobs:
           mkdir -p src-tauri/binaries
           cp "target/release/hashi-reader$ext" "src-tauri/binaries/hashi-reader-$triple$ext"
 
+      # what the release page says, and the update notice in the app
+      - name: release notes
+        id: notes
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          {
+            echo 'body<<END_OF_NOTES'
+            node .github/release-notes.js "$version"
+            echo END_OF_NOTES
+          } >> "$GITHUB_OUTPUT"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           HASHI_LAZER_WRITER: required
@@ -73,7 +85,7 @@ jobs:
           assetNamePattern: ${{ matrix.assets }}
           tagName: v__VERSION__
           releaseName: Hashi v__VERSION__
-          releaseBody: See the assets below to download and install this version.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           includeUpdaterJson: true
 
