@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.2.3",
+    "changes": [
+      { "kind": "new", "text": "New updates will now show like this so you see what changed before updating" },
+      { "kind": "new", "text": "There's also a link to the GitHub release" }
+    ]
+  },
+  {
+    "version": "1.2.2",
+    "date": "2026-12-08",
+    "changes": [
+      { "kind": "fixed", "text": "Long Etterna plays not being sent" }
+    ]
+  },
+  {
     "version": "1.2.1",
     "date": "2026-12-06",
     "changes": [
