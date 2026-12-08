@@ -18,6 +18,7 @@ pub(crate) struct PumpState {
     pumping: bool,
     // woken while pumping, look once more before stopping
     again: bool,
+    revived: bool,
 }
 
 fn title(item: &Item) -> String {
@@ -144,6 +145,16 @@ fn next_due(b: &Arc<Bridge>) -> Option<Item> {
         return None;
     }
     let mut changed = false;
+    // refused while the note results still went in the manifest: once a launch, send those again
+    if !s.pump.revived && s.caps.as_ref().is_some_and(takes_results_file) {
+        s.pump.revived = true;
+        for i in s.queue.items.iter_mut().filter(|i| outgrew_manifest(i) && now - i.detected_at_ms < SEND_LATER_MS) {
+            i.phase = "send".into();
+            i.error = None;
+            i.next_attempt_at = 0;
+            changed = true;
+        }
+    }
     let mut active: Vec<usize> = vec![];
     let sending = !s.sends_no_plays();
     for idx in 0..s.queue.items.len() {
@@ -280,7 +291,7 @@ async fn step(b: &Arc<Bridge>, item: &mut Item) -> Result<(), Fail> {
             return Ok(());
         }
         // each answer is the latest receipt, another play can have sent the chart by now
-        for asset in ["replay", "beatmap"] {
+        for asset in ["replay", "beatmap", RESULTS] {
             if needs(&receipt, asset) {
                 let Some(next) = upload(b, item, asset, &receipt).await? else { return Ok(()) };
                 receipt = next;
@@ -320,7 +331,27 @@ fn still_wanted(b: &Arc<Bridge>, id: &str) -> bool {
     !s.sends_no_plays() && s.queue.items.iter().any(|i| i.id == id && !i.on_hold)
 }
 
-fn manifest(item: &Item) -> Value {
+// Etterna's own result for each note: a third file where the site takes one, as it outgrows what a manifest may weigh
+const RESULTS: &str = "replay_v2";
+
+fn takes_results_file(caps: &Value) -> bool {
+    caps.pointer("/etterna/replay_v2_upload") == Some(&Value::Bool(true))
+}
+
+fn results_file(item: &Item) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let inline = item.play.etterna.as_ref()?.get(RESULTS)?.as_str()?;
+    base64::engine::general_purpose::STANDARD.decode(inline).ok()
+}
+
+fn outgrew_manifest(item: &Item) -> bool {
+    item.phase == "failed"
+        && item.submission_id.is_none()
+        && item.error.as_ref().is_some_and(|e| e.code == "payload_too_large")
+        && item.play.etterna.as_ref().is_some_and(|e| e.get(RESULTS).is_some())
+}
+
+fn manifest(item: &Item, results_as_file: bool) -> Value {
     let replay = item.replay.as_ref();
     let chart = item.chart.as_ref();
     let mut m = json!({
@@ -335,13 +366,19 @@ fn manifest(item: &Item) -> Value {
         m["observed"] = json!({ "finished_at": at });
     }
     if let Some(e) = &item.play.etterna {
-        m["etterna"] = e.clone();
+        let mut e = e.clone();
+        if let (true, Some(file), Some(o)) = (results_as_file, results_file(item), e.as_object_mut()) {
+            o.remove(RESULTS);
+            o.insert("replay_v2_file".into(), json!({ "sha256": replays::sha256_hex(&file), "byte_length": file.len() }));
+        }
+        m["etterna"] = e;
     }
     m
 }
 
 async fn reserve(b: &Arc<Bridge>, item: &mut Item) -> Result<Option<Value>, Fail> {
-    let mut req = Req::json(reqwest::Method::POST, &manifest(item));
+    let as_file = takes_results_file(&auth::caps(b).await?);
+    let mut req = Req::json(reqwest::Method::POST, &manifest(item, as_file));
     req.headers.push(("idempotency-key", item.id.clone()));
     let res = api(b, "/submissions", req).await?;
     let body = res.json();
@@ -418,9 +455,13 @@ fn uploaded(b: &Arc<Bridge>, item: &mut Item, asset: &str, res: &Resp, body: Val
 }
 
 async fn upload(b: &Arc<Bridge>, item: &mut Item, asset: &str, receipt: &Value) -> Result<Option<Value>, Fail> {
-    let blob = if asset == "replay" { item.replay.clone() } else { item.chart.clone() };
-    let blob = blob.ok_or_else(|| Fail::Other("Nothing stored to upload.".into()))?;
-    let bytes = Bytes::from(replays::read_blob(b, &blob).await.map_err(Fail::Other)?);
+    let nothing = || Fail::Other("Nothing stored to upload.".into());
+    let bytes = if asset == RESULTS {
+        Bytes::from(results_file(item).ok_or_else(nothing)?)
+    } else {
+        let blob = if asset == "replay" { item.replay.clone() } else { item.chart.clone() };
+        Bytes::from(replays::read_blob(b, &blob.ok_or_else(nothing)?).await.map_err(Fail::Other)?)
+    };
     let caps = auth::caps(b).await?;
     let path = receipt.get(format!("{asset}_upload_path").as_str()).unwrap_or(&Value::Null);
     let url = upload_path(caps.get("api_prefix").and_then(Value::as_str).unwrap_or(""), path)?;
@@ -853,6 +894,94 @@ mod tests {
         assert_eq!(r["needs_beatmap"], json!(false));
         assert!(!item.chart_sent);
         assert!(seen.lock().unwrap().parts.is_empty());
+
+        server.abort();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn etterna_note_results_go_up_as_a_file_where_the_site_takes_one() {
+        use axum::extract::State;
+        use axum::routing::{post, put};
+        use base64::Engine;
+        use std::sync::{Arc, Mutex};
+
+        type Seen = Arc<Mutex<(Vec<serde_json::Value>, Vec<u8>)>>;
+        let reply = |v: serde_json::Value| axum::response::Response::builder().header("content-type", "application/json").body(axum::body::Body::from(v.to_string())).unwrap();
+        let receipt = move |needs: bool| {
+            reply(json!({
+                "submission_id": "s1", "state": "awaiting_assets", "needs_replay": false, "needs_beatmap": false,
+                "needs_replay_v2": needs, "replay_v2_upload_path": needs.then_some("/api/submissions/s1/replay-v2"),
+            }))
+        };
+        let app = axum::Router::new()
+            .route("/api/submissions", post(move |State(st): State<Seen>, body: bytes::Bytes| async move {
+                let m: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let needs = m["etterna"]["replay_v2_file"].is_object();
+                st.lock().unwrap().0.push(m);
+                receipt(needs)
+            }))
+            .route("/api/submissions/s1/replay-v2", put(move |State(st): State<Seen>, body: bytes::Bytes| async move {
+                st.lock().unwrap().1 = body.to_vec();
+                receipt(false)
+            }))
+            .route("/api/submissions/s1/complete", post(move || async move { reply(json!({ "state": "queued" })) }));
+        let seen = Seen::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = app.with_state(seen.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (b, dir) = crate::auth::tests::test_bridge(&origin);
+        let caps = |file: bool| json!({ "issuer": origin, "api_prefix": "/api", "etterna": { "replay_v2_upload": file } });
+        {
+            let mut s = b.st();
+            s.config.key = Some(crate::auth::tests::new_key());
+            s.access_token = Some("test-access".into());
+            s.access_expires_at = crate::now_ms() + 3_600_000;
+            s.caps = Some(caps(false));
+        }
+        // about 3,700 note results, well past what a manifest may weigh
+        let file: Vec<u8> = (0..30_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let inline = base64::engine::general_purpose::STANDARD.encode(&file);
+        let mut item: crate::types::Item = serde_json::from_value(json!({
+            "id": "i1", "capturedAt": "", "phase": "send", "detectedAtMs": crate::now_ms(),
+            "play": { "beatmapMd5": "m", "client": "etterna", "etterna": { "rate": 0.85, "score_key": "S1", "replay_v2": inline } },
+        }))
+        .unwrap();
+        b.st().queue.items.push(item.clone());
+
+        super::step(&b, &mut item).await.ok().unwrap();
+        assert_eq!(item.phase, "poll");
+        assert_eq!(seen.lock().unwrap().0[0]["etterna"]["replay_v2"], json!(inline), "inline for a site that takes no file");
+        assert!(seen.lock().unwrap().1.is_empty());
+
+        b.st().caps = Some(caps(true));
+        item.phase = "send".into();
+        super::step(&b, &mut item).await.ok().unwrap();
+        assert_eq!(item.phase, "poll");
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!(s.0[1]["etterna"], json!({ "rate": 0.85, "score_key": "S1", "replay_v2_file": { "sha256": crate::replays::sha256_hex(&file), "byte_length": 30_000 } }));
+            assert!(s.0[1].to_string().len() < 1024);
+            assert_eq!(s.1, file);
+        }
+
+        // one refused for its size by a site that took no file goes again, once
+        let refused = |i: &mut crate::types::Item| {
+            i.phase = "failed".into();
+            i.error = crate::types::ItemError::new("payload_too_large", "The manifest is too large.");
+            i.binding = serde_json::from_value(json!({ "issuer": "i", "environment": "e", "userId": 1, "installationId": "x" })).unwrap();
+        };
+        {
+            let mut s = b.st();
+            s.connection.status = "connected".into();
+            s.config.connection = serde_json::from_value(json!({ "issuer": "i", "environment": "e", "userId": 1, "installationId": "x" })).unwrap();
+            refused(&mut s.queue.items[0]);
+        }
+        assert_eq!(super::next_due(&b).map(|i| i.phase), Some("send".into()));
+        refused(&mut b.st().queue.items[0]);
+        assert!(super::next_due(&b).is_none());
 
         server.abort();
         std::fs::remove_dir_all(dir).ok();
