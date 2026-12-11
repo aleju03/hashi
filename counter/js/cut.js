@@ -609,6 +609,9 @@ async function makeCut(c) {
     if (cutter !== c) return;
     if (res.ok) {
       c.made = { ...body, part: c.part };
+      if (body.etterna && !body.etterna.loads) {
+        toast({ kind: "etterna-songs", label: "Etterna", line: "If Etterna is open, press Ctrl+Q at song select", sub: `That loads “${body.version}” from its Hashi pack.` });
+      }
       if (body.md5) c.own.push(body.md5);
     } else c.makeError = body.error ?? "Couldn't make the map.";
   } catch {
@@ -824,7 +827,7 @@ function cutterView() {
           el("button", { class: "primary cut-go", disabled: c.busy || !cutCanMake(c), onclick: () => makeCut(c) }, c.busy ? busy : c.part && !c.ett ? "Make it and open in osu!" : "Make it")),
         c.makeError && el("p", { class: "status bad" }, c.makeError),
         c.made && el("p", { class: "status good" }, c.made.etterna
-          ? `Added to Etterna's Hashi pack as “${c.made.version}”.${c.made.etterna.loads ? "" : " If Etterna is open, press Ctrl+Q at song select to load it."}`
+          ? `Added to Etterna's Hashi pack as “${c.made.version}”.`
           : c.made.part ? `Sent to osu! as “${c.made.version}”.` : `Added to the set as “${c.made.version}”.`)),
     ]);
 }

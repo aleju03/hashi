@@ -1470,7 +1470,12 @@ async function skinWrite(page, path) {
     const done = page.info.etterna
       ? { apply: "Saved to Etterna's noteskin.", undo: "Etterna's noteskin is the skin as it is again." }[path]
       : { apply: "Saved to the skin.", fix: "Saved them as PNGs.", undo: "Put the skin back as it was." }[path];
-    note = { ok: true, text: `${done} ${reload}` };
+    // osu! needs a step of its own to show the change, which mustn't go unseen
+    if (page.info.etterna) note = { ok: true, text: `${done} ${reload}` };
+    else {
+      note = { ok: true, text: done };
+      toast({ kind: "skin-reload", label: page.info.client === "lazer" ? "osu!lazer" : "osu!", line: reload, sub: done });
+    }
   } catch (e) {
     note = { ok: false, text: e.message || "Couldn't change the skin." };
   }
