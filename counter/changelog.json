@@ -3,7 +3,8 @@
     "version": "1.2.3",
     "changes": [
       { "kind": "new", "text": "New updates will now show like this so you see what changed before updating" },
-      { "kind": "new", "text": "There's also a link to the GitHub release" }
+      { "kind": "new", "text": "There's also a link to the GitHub release" },
+      { "kind": "new", "text": "Added support for older Etterna versions, back to 0.72.3" }
     ]
   },
   {
