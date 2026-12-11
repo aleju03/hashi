@@ -92,7 +92,23 @@ pub(crate) fn info(b: &Bridge) -> Value {
 // a running Etterna has to take a change itself; this is set while one might not have yet
 static WATCH: AtomicBool = AtomicBool::new(true);
 
+// set up while Etterna was running without the noteskin picked: it only shows once Etterna restarts
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn restart_pending() -> bool {
+    RESTART.load(Ordering::Relaxed)
+}
+
 pub(crate) fn set_up(b: &Bridge, choice: &Choice) -> Result<Value, String> {
+    let done = set_up_in(b, choice);
+    match &done {
+        Ok(d) => crate::log!("etterna: set up from {} at speed {} in {}{}", choice.skin, choice.speed, super::locate().map(|r| r.display().to_string()).unwrap_or_default(), if d["restart"] == true { ", needs a restart" } else { "" }),
+        Err(e) => crate::log!("etterna: setting up from {} failed: {e}", choice.skin),
+    }
+    done
+}
+
+fn set_up_in(b: &Bridge, choice: &Choice) -> Result<Value, String> {
     if !(1.0..=40.0).contains(&choice.speed) {
         return Err("The speed goes from 1 to 40.".into());
     }
@@ -120,6 +136,9 @@ pub(crate) fn set_up(b: &Bridge, choice: &Choice) -> Result<Value, String> {
     std::fs::write(choice_file(b), serde_json::to_vec(choice).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if running {
         WATCH.store(true, Ordering::Relaxed);
+    }
+    if restart {
+        RESTART.store(true, Ordering::Relaxed);
     }
     Ok(json!({ "running": running, "restart": restart, "keys": done }))
 }
@@ -202,18 +221,26 @@ pub(crate) fn apply_edits(b: &Bridge, keys: Option<(usize, String, Option<String
     set_up(b, &choice)
 }
 
-// every few seconds while a change waits on a running Etterna, and once as Hashi starts
+// every few seconds: once Etterna closes, what it didn't take is written to its files, however long
+// ago it was set up, and once as Hashi starts
 pub(crate) fn tick(b: &Bridge) {
-    if !WATCH.load(Ordering::Relaxed) || super::running() {
+    // the reader knows without starting a program to ask, as Windows' check does
+    let read = {
+        let s = b.st();
+        (s.reader.connected && s.reader.ett_read_at > 0).then(|| s.reader.etterna.is_some())
+    };
+    if read.unwrap_or_else(super::running) {
+        WATCH.store(true, Ordering::Relaxed);
         return;
     }
-    WATCH.store(false, Ordering::Relaxed);
+    RESTART.store(false, Ordering::Relaxed);
+    if !WATCH.swap(false, Ordering::Relaxed) {
+        return;
+    }
     let (Some(choice), Some(root)) = (saved(b), super::locate()) else { return };
     let Ok(at) = super::find(&root) else { return };
     if super::applied(&at, &super::noteskin_dir(&root)) {
         return;
     }
-    if let Err(e) = set_up(b, &choice) {
-        crate::log!("etterna: {e}");
-    }
+    let _ = set_up(b, &choice);
 }

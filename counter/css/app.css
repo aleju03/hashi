@@ -678,3 +678,106 @@
 .roomy main {
   max-width: 1240px;
 }
+
+/* notices that wait on the player, at the window's bottom over whatever page is open */
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(380px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 14px;
+  pointer-events: auto;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 14px;
+  background: var(--osu-b4);
+  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.55);
+  animation: toast-in 0.22s ease-out;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+.toast-icon svg {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.toast-icon .arrow {
+  fill: var(--accent);
+}
+
+.toast-icon .mark {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.toast-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toast-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.toast-line {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.toast-sub {
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.toast-close {
+  align-self: flex-start;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--osu-f1);
+  cursor: pointer;
+}
+
+.toast-close:hover {
+  background: var(--osu-b3);
+  color: #fff;
+}

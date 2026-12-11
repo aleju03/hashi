@@ -29,6 +29,43 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// notices the player has to act on, stacked at the window's bottom over any page. They live outside
+// the page, which is drawn again on every change and would start them over each time
+let toastStack = null;
+
+function toastHost() {
+  if (!toastStack?.isConnected) {
+    toastStack = el("div", { class: "toasts" });
+    document.body.append(toastStack);
+  }
+  return toastStack;
+}
+
+// a newer toast of the same kind takes the older one's place. `ms` closes it by itself; 0 keeps it
+// until it's dismissed. `onclose` hears only the player dismissing it
+function toast({ kind, label, line, sub, icon, onclose }, ms = 10000) {
+  toastHost().querySelector(`[data-kind="${kind}"]`)?.remove();
+  let timer;
+  const node = el("div", { class: "toast", role: "status", "aria-live": "polite", "data-kind": kind },
+    icon,
+    el("div", { class: "toast-text" },
+      label && el("span", { class: "toast-label" }, label),
+      el("span", { class: "toast-line" }, line),
+      sub && el("span", { class: "toast-sub" }, sub)),
+    el("button", {
+      class: "toast-close", "aria-label": "Dismiss",
+      onclick: () => {
+        clearTimeout(timer);
+        node.remove();
+        onclose?.();
+      },
+    }, "×"));
+  if (ms) timer = setTimeout(() => node.remove(), ms);
+  toastHost().append(node);
+  return node;
+}
+
+
 // 12/24h from the system locale
 function time(iso) {
   const clock = snapshot.clock ?? {};

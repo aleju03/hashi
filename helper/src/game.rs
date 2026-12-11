@@ -79,6 +79,8 @@ pub(crate) struct ReaderState {
     pub ett_read_at: i64,
     // what the log last said of Etterna: read, which build couldn't be, or nothing while it's closed
     ett_logged: Option<String>,
+    // the restart a setup waits on, as the window was last told: it's set apart from what's read
+    ett_restart_shown: bool,
     // the play's accuracy so far by column, finger and hand
     live: Option<Value>,
     live_sent_at: i64,
@@ -136,6 +138,7 @@ impl ReaderState {
             ett_played: None,
             ett_read_at: 0,
             ett_logged: None,
+            ett_restart_shown: false,
             live: None,
             live_sent_at: 0,
             live_unsent: false,
@@ -213,7 +216,7 @@ fn etterna_log(e: &Value) -> String {
 // what the window shows of Etterna: the screen, and the song on it
 fn etterna_public(e: &Value) -> Value {
     if let Some(why) = e.get("unread") {
-        return json!({ "unread": why, "reads": e.get("reads"), "release": e.get("release"), "standing": e.get("standing") });
+        return json!({ "unread": why, "reads": e.get("reads"), "release": e.get("release"), "standing": e.get("standing"), "restart": crate::etterna::app::restart_pending() });
     }
     let name = e.get("screen").and_then(Value::as_str).unwrap_or("");
     let screen = match name {
@@ -233,6 +236,7 @@ fn etterna_public(e: &Value) -> Value {
         "rate": etterna_rate(e),
         // a build with the watcher works as the newest does, and isn't asked to update
         "update": e.get("update").filter(|_| !e.get("version").and_then(Value::as_str).is_some_and(crate::etterna::watcher_in)),
+        "restart": crate::etterna::app::restart_pending(),
     })
 }
 
@@ -437,7 +441,7 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
         crate::etterna::seen_version(version);
     }
     let screen = e.as_ref().and_then(|e| e.get("screen")).and_then(Value::as_str).unwrap_or("");
-    let (changed, finished) = {
+    let (changed, finished, closed) = {
         let mut s = b.st();
         let t = &mut s.reader;
         // a song played, not a replay watched or practice: those screens are named apart
@@ -449,6 +453,7 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
         } else if !screen.is_empty() && screen != "ScreenStageInformation" {
             t.etterna_since = None;
         }
+        let was_open = t.etterna.is_some();
         let before = t.etterna.as_ref().map(etterna_public);
         let said = e.as_ref().map(etterna_log);
         if said != t.ett_logged {
@@ -476,8 +481,17 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
                 });
             }
         }
-        (t.etterna.as_ref().map(etterna_public) != before, finished)
+        let restart = crate::etterna::app::restart_pending();
+        let restart_changed = std::mem::replace(&mut t.ett_restart_shown, restart) != restart;
+        (t.etterna.as_ref().map(etterna_public) != before || restart_changed, finished, was_open && t.etterna.is_none())
     };
+    // as Etterna closes, not at the next tick: one opened again within seconds would miss it
+    if closed {
+        let b2 = b.clone();
+        b.spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || crate::etterna::app::tick(&b2)).await;
+        });
+    }
     if changed {
         b.broadcast();
     }
@@ -971,6 +985,8 @@ pub(crate) fn reader_gone(b: &Arc<Bridge>) {
         if t.blocked.is_none() {
             t.etterna = None;
         }
+        // a new reader hasn't said anything about Etterna yet
+        t.ett_read_at = 0;
         t.prev_state = None;
         t.last_play = None;
         t.pending_finish = None;

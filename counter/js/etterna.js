@@ -36,11 +36,18 @@ function closeEtterna() {
 
 const ettSkin = (id) => ettInfo?.skins.find((s) => s.id === id);
 
+// set up while Etterna was open without the noteskin: it shows once Etterna restarts
+const ettRestart = () => !!snapshot?.reader?.etterna?.restart;
+
 // once Etterna is set up, what's picked here goes to it straight away; the first time takes the button
 const ettLive = () => !!ettInfo?.picked;
 
 function ettPick(p, s) {
-  if (p.skin === s.id) return;
+  // the skin already picked sets it all up again
+  if (p.skin === s.id) {
+    if (ettLive()) ettSetUp();
+    return;
+  }
   p.skin = s.id;
   // the speed of the osu! the skin is from, until one is chosen here
   if (!p.speedSet) p.speed = ettInfo.speeds[s.client] ?? p.speed ?? stored(SKIN_SPEED, 24);
@@ -102,7 +109,7 @@ function ettSearch(p) {
 
 function ettDone(d) {
   const lines = [d.restart
-    ? "Set up. Restart Etterna this once to see it. After that, changes show from the next song."
+    ? "Set up. Restart Etterna to see it."
     : d.running ? "Set up. Etterna shows it from the next song." : "Set up for the next time Etterna starts."];
   const kept = (d.keys ?? []).filter((k) => k.kept.length);
   if (kept.length) {
@@ -141,7 +148,10 @@ function etternaView() {
     el("div", { class: "ett-cols" },
       el("div", { class: "ett-side" },
         el("p", { class: "group" }, "Skin"),
-        el("p", { class: `ett-picked${picked ? "" : " none"}` }, picked ? picked.name : "Pick one below."),
+        el("div", { class: "ett-picked-row" },
+          el("p", { class: `ett-picked${picked ? "" : " none"}` }, picked ? picked.name : "Pick one below."),
+          // changes go over by themselves once it's set up; this is for when Etterna didn't take one
+          ettLive() && picked && el("button", { class: "link", disabled: p.busy || p.speed == null || !!info.why, onclick: ettSetUp }, "Set up again")),
         el("p", { class: "group" }, "Scroll speed"),
         el("div", { class: "segs" },
           el("button", { class: "seg", disabled: p.speed == null || p.speed <= SKIN_SPEED_MIN, "aria-label": "Slower", onclick: () => ettSpeed(p, -1) }, "−"),
@@ -181,7 +191,9 @@ function etternaSetting() {
     el("div", { class: "setting" },
       el("div", { class: "text" },
         el("span", { class: "title" }, "Play with your osu! setup"),
-        el("span", { class: "line" }, picked ? `${picked.name}, speed ${ettInfo.picked.speed}` : "Skin, keys and scroll speed.")),
+        ettRestart()
+          ? el("span", { class: "line warn" }, "Restart Etterna to finish setting it up.")
+          : el("span", { class: "line" }, picked ? `${picked.name}, speed ${ettInfo.picked.speed}` : "Skin, keys and scroll speed.")),
       picked && el("button", { class: "link", onclick: () => openSkin(null, true) }, "Edit the skin"),
       el("button", { class: "key go", onclick: openEtterna }, picked ? "Change" : "Set up")),
   ];
@@ -213,4 +225,29 @@ function stepArrow() {
     stepArrowNode.innerHTML = `<svg viewBox="0 0 30 32" width="34" height="36" aria-hidden="true">${STEP_ARROW}</svg>`;
   }
   return stepArrowNode;
+}
+
+// the restart a setup waits on, as a toast until it's dismissed or Etterna restarts
+let ettToastNode = null;
+let ettToastFor = false;
+let ettToastClosed = false;
+
+function ettToast() {
+  const want = !OVERLAY && ettRestart();
+  if (want && !ettToastFor) ettToastClosed = false;
+  ettToastFor = want;
+  if (!want || ettToastClosed) {
+    ettToastNode?.remove();
+    ettToastNode = null;
+    return;
+  }
+  if (ettToastNode?.isConnected) return;
+  const icon = el("span", { class: "toast-icon" });
+  icon.innerHTML = `<svg viewBox="0 0 30 32" width="26" height="28" aria-hidden="true">${STEP_ARROW}</svg>`;
+  ettToastNode = toast({
+    kind: "etterna-restart", icon, label: "Etterna",
+    line: "Restart Etterna to finish setting up",
+    sub: "After that, changes show from the next song.",
+    onclose: () => (ettToastClosed = true),
+  }, 0);
 }

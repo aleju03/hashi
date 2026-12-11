@@ -65,6 +65,7 @@ function now() {
   const ett = reader.etterna;
   if (etternaShown(reader)) {
     if (ett.unread) return line("missing", "Etterna", unreadEtterna(ett));
+    if (ett.restart && (ett.screen === "menu" || ett.screen === "select")) return line("missing", "Etterna", "Restart it to finish setting up");
     // an older Etterna is read, and the player asked to update between songs
     if (ett.update && (ett.screen === "menu" || ett.screen === "select")) return line("missing", "Etterna", `Update to ${ett.update}`);
     return line(ett.update ? "missing" : "on", "Etterna", el("span", {}, ETTERNA_SCREENS[ett.screen]));
@@ -191,6 +192,7 @@ function render() {
 }
 
 function draw() {
+  ettToast();
   if (themeDraft) {
     renderWaiting = true;
     return;

@@ -83,7 +83,7 @@
   color: var(--good);
 }
 
-.setting.is-error .line, .setting.is-needs_reconnect .line {
+.setting.is-error .line, .setting.is-needs_reconnect .line, .setting .line.warn {
   color: var(--warn);
 }
 
@@ -254,8 +254,27 @@
   color: var(--osu-f1);
 }
 
+.ett-picked-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.ett-picked-row .link {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.ett-picked-row .link:hover:not(:disabled) {
+  color: #fff;
+}
+
 .ett-picked {
-  margin: 6px 0 0;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   overflow: hidden;
   font-size: 14px;
   font-weight: 600;
@@ -326,6 +345,7 @@
 }
 
 .ett-go {
+  display: block;
   margin: 18px 0 12px;
 }
 
