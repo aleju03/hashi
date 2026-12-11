@@ -1,6 +1,7 @@
 [
   {
     "version": "1.2.3",
+    "date": "2026-12-11",
     "changes": [
       { "kind": "new", "text": "New updates will now show like this so you see what changed before updating" },
       { "kind": "new", "text": "There's also a link to the GitHub release" },
