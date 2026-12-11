@@ -136,6 +136,8 @@ function etternaView() {
     head,
     el("p", { class: "lead" }, "Your osu! skin, keys and scroll speed in Etterna."),
     info.why && el("p", { class: "status warn" }, info.why),
+    snapshot.reader.etterna?.update && el("p", { class: "status warn" },
+      `This Etterna is older than ${snapshot.reader.etterna.update}, so maps cut here only show after Ctrl+Q at song select. Update when you can.`),
     el("div", { class: "ett-cols" },
       el("div", { class: "ett-side" },
         el("p", { class: "group" }, "Skin"),

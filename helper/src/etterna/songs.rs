@@ -82,9 +82,10 @@ pub(crate) fn is_cut(chart: &Path) -> bool {
     chart.parent().and_then(|d| std::fs::read_to_string(d.join(MARKER)).ok()).is_some_and(|m| m.trim() == "cut")
 }
 
-// whether a running Etterna loads new songs by itself: only through the noteskin Hashi made
+// whether a running Etterna loads new songs by itself: only through the noteskin Hashi made, and
+// only on a version its watcher runs on
 pub(crate) fn loads_new(root: &Path) -> bool {
-    super::noteskin_dir(root).join("NoteSkin.lua").is_file()
+    super::noteskin_dir(root).join("NoteSkin.lua").is_file() && super::has_watcher()
 }
 
 #[cfg(test)]

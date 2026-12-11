@@ -9,7 +9,7 @@ mod pe;
 #[cfg(windows)]
 mod windows;
 
-pub use layout::{Layout, BUILDS};
+pub use layout::{release_in, standing, Layout, Release, Standing, BUILDS};
 #[cfg(target_os = "linux")]
 pub use linux::{attach, AttachError, Process};
 #[cfg(windows)]
@@ -141,6 +141,7 @@ pub enum Speed {
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Play {
     pub failed: bool,
+    pub used_autoplay: bool,
     pub wife_points: f32,
     pub wife_max: f32,
     // W1..W5, Miss
@@ -227,7 +228,7 @@ impl<M: Memory> Reader<'_, M> {
             paused: self.mem.bool(gs + l.gs_paused)?,
             music_seconds: self.mem.f32(gs + l.gs_position + l.position_music_seconds)?,
             speed: self.speed(options)?,
-            play: self.play(stats + l.stats_cur_stage + l.stage_player, player_state)?,
+            play: self.play(stats + l.stats_cur_stage, player_state)?,
         })
     }
 
@@ -304,12 +305,14 @@ impl<M: Memory> Reader<'_, M> {
         })
     }
 
-    fn play(&self, pss: u64, player_state: u64) -> Option<Play> {
+    fn play(&self, stage: u64, player_state: u64) -> Option<Play> {
         let l = self.layout;
+        let pss = stage + l.stage_player;
         let tns = |i: u64| self.mem.i32(pss + l.pss_tap_note_scores + i * 4);
         let hns = |i: u64| self.mem.i32(pss + l.pss_hold_note_scores + i * 4);
         Some(Play {
             failed: self.mem.bool(pss + l.pss_failed)?,
+            used_autoplay: self.mem.bool(stage + l.stage_used_autoplay)?,
             wife_points: self.mem.f32(pss + l.pss_cur_wife)?,
             wife_max: self.mem.f32(pss + l.pss_max_wife)?,
             judgements: [tns(9)?, tns(8)?, tns(7)?, tns(6)?, tns(5)?, tns(4)?],
@@ -335,8 +338,16 @@ impl<M: Memory> Reader<'_, M> {
         if !self.text(screen + l.actor_name)?.contains("Gameplay") {
             return None;
         }
-        let (infos, n) = self.mem.vec_span(screen + l.sg_player_info, l.player_info_size)?;
-        let player = self.mem.u64(infos + l.pi_player).filter(|&p| n > 0 && p != 0)?;
+        let info = if l.player_info_inline {
+            screen + l.sg_player_info
+        } else {
+            let (infos, n) = self.mem.vec_span(screen + l.sg_player_info, l.player_info_size)?;
+            if n == 0 {
+                return None;
+            }
+            infos
+        };
+        let player = self.mem.u64(info + l.pi_player).filter(|&p| p != 0)?;
         if !self.mem.bool(player + l.player_loaded)? {
             return None;
         }

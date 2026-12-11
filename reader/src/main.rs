@@ -110,27 +110,48 @@ impl EttEvents {
 }
 
 // Etterna beside osu!: what it shows, or { unread } when it's open but can't be read, "access" or a
-// "version" with no layout here
+// "version" with no layout here, with its build, where it runs from and the versions that are read
 #[cfg(any(target_os = "linux", windows))]
 fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) {
-    use osu_reader::etterna::{attach, AttachError, Reader};
+    use osu_reader::etterna::{attach, release_in, standing, AttachError, Reader, Release, Standing, BUILDS};
     let set = move |v: Option<Value>| *out.lock().unwrap_or_else(|e| e.into_inner()) = v;
-    let tried = |e: AttachError| match e {
+    // an exe's version is read once: a retry every two seconds would read hundreds of MB each time
+    let mut scanned: Option<(std::path::PathBuf, Option<std::time::SystemTime>, Option<Release>)> = None;
+    // `scan`: whether an unknown build's executable may be read for its version, not before the
+    // first line, which the version waits for otherwise
+    let mut tried = move |e: AttachError, scan: bool| match e {
         AttachError::NotRunning => None,
         AttachError::NoAccess => Some(json!({ "unread": "access" })),
-        AttachError::UnknownBuild(_) => Some(json!({ "unread": "version" })),
+        AttachError::UnknownBuild(build, exe) => {
+            let mut reads: Vec<&str> = BUILDS.iter().filter(|b| b.msvc == cfg!(windows)).map(|b| b.number()).collect();
+            reads.dedup();
+            let modified = std::fs::metadata(&exe).and_then(|m| m.modified()).ok();
+            if scan && !scanned.as_ref().is_some_and(|(p, m, _)| *p == exe && *m == modified) {
+                scanned = Some((exe.clone(), modified, release_in(&exe)));
+            }
+            let release = scanned.as_ref().filter(|(p, m, _)| *p == exe && *m == modified).and_then(|(_, _, r)| r.as_ref());
+            let standing = release.map(|r| match standing(r, cfg!(windows)) {
+                Standing::Newer => "newer",
+                Standing::Older => "older",
+                Standing::Unofficial => "unofficial",
+            });
+            Some(json!({
+                "unread": "version", "build": build, "exe": exe, "reads": reads,
+                "release": release.map(|r| &r.number), "commits": release.map(|r| r.commits), "standing": standing,
+            }))
+        }
     };
     // the first line already says whether it's there
     let mut first = Some(attach());
     if let Some(Err(e)) = first.take_if(|a| a.is_err()) {
-        set(tried(e));
+        set(tried(e, false));
         first = None;
     }
     std::thread::spawn(move || loop {
         let process = match first.take().unwrap_or_else(attach) {
             Ok(p) => p,
             Err(e) => {
-                set(tried(e));
+                set(tried(e, true));
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
@@ -171,6 +192,10 @@ fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) 
                 let mut v = serde_json::to_value(&s).ok();
                 if let Some(v) = v.as_mut() {
                     v["version"] = json!(process.layout.version);
+                    // an older build is read, and the player told of the newest
+                    if process.layout.number() != process.layout.newest() {
+                        v["update"] = json!(process.layout.newest());
+                    }
                     v["exe"] = json!(process.exe);
                 }
                 set(v);

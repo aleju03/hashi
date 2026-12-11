@@ -33,7 +33,8 @@ impl Memory for Process {
 #[derive(Debug)]
 pub enum AttachError {
     NotRunning,
-    UnknownBuild(String),
+    // the build's id and where it runs from
+    UnknownBuild(String, PathBuf),
     NoAccess,
 }
 
@@ -41,7 +42,7 @@ pub fn attach() -> Result<Process, AttachError> {
     let pid = find_pid().ok_or(AttachError::NotRunning)?;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map_err(|_| AttachError::NoAccess)?;
     let id = build_id(&exe).unwrap_or_default();
-    let layout = BUILDS.iter().find(|b| b.build_id == id).ok_or(AttachError::UnknownBuild(id))?;
+    let layout = BUILDS.iter().find(|b| b.build_id == id).ok_or_else(|| AttachError::UnknownBuild(id, exe.clone()))?;
     let base = image_base(pid, &exe).ok_or(AttachError::NoAccess)?;
     let process = Process { pid, exe, base, layout };
     process.u64(base).ok_or(AttachError::NoAccess)?;

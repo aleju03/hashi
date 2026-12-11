@@ -33,7 +33,8 @@ impl Process {
 #[derive(Debug)]
 pub enum AttachError {
     NotRunning,
-    UnknownBuild(String),
+    // the build's id and where it runs from
+    UnknownBuild(String, PathBuf),
     NoAccess,
 }
 
@@ -45,7 +46,7 @@ pub fn attach() -> Result<Process, AttachError> {
     let target = win::open_target(pid, PathBuf::from(EXE), win::PE_MACHINE_AMD64).map_err(|_| AttachError::NoAccess)?;
     let exe = win::live_image_path(target.handle(), pid).ok_or(AttachError::NoAccess)?;
     let id = pdb_id(&exe).unwrap_or_default();
-    let layout = BUILDS.iter().find(|b| b.build_id == id).ok_or(AttachError::UnknownBuild(id))?;
+    let layout = BUILDS.iter().find(|b| b.build_id == id).ok_or_else(|| AttachError::UnknownBuild(id, exe.clone()))?;
     let base = win::module_list(pid)
         .map_err(|_| AttachError::NoAccess)?
         .into_iter()

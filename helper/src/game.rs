@@ -77,6 +77,8 @@ pub(crate) struct ReaderState {
     pub ett_played: Option<Arc<EttPlayed>>,
     // when the reader last read Etterna
     pub ett_read_at: i64,
+    // what the log last said of Etterna: read, which build couldn't be, or nothing while it's closed
+    ett_logged: Option<String>,
     // the play's accuracy so far by column, finger and hand
     live: Option<Value>,
     live_sent_at: i64,
@@ -133,6 +135,7 @@ impl ReaderState {
             ett_chart_for: None,
             ett_played: None,
             ett_read_at: 0,
+            ett_logged: None,
             live: None,
             live_sent_at: 0,
             live_unsent: false,
@@ -193,10 +196,24 @@ impl ReaderState {
     }
 }
 
+// a line for the log whenever it changes: which Etterna is read, or why it can't be
+fn etterna_log(e: &Value) -> String {
+    let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("?");
+    match e.get("unread").and_then(Value::as_str) {
+        Some("version") => {
+            let reads: Vec<&str> = e.get("reads").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+            let release = e.get("release").and_then(Value::as_str).map(|r| format!("{r} ({}) ", s("standing"))).unwrap_or_default();
+            format!("etterna: {release}build {} at {} can't be read, only {}", s("build"), s("exe"), reads.join(", "))
+        }
+        Some(why) => format!("etterna: open but can't be read ({why})"),
+        None => format!("etterna: reading {} at {}", s("version"), s("exe")),
+    }
+}
+
 // what the window shows of Etterna: the screen, and the song on it
 fn etterna_public(e: &Value) -> Value {
     if let Some(why) = e.get("unread") {
-        return json!({ "unread": why });
+        return json!({ "unread": why, "reads": e.get("reads"), "release": e.get("release"), "standing": e.get("standing") });
     }
     let name = e.get("screen").and_then(Value::as_str).unwrap_or("");
     let screen = match name {
@@ -214,6 +231,8 @@ fn etterna_public(e: &Value) -> Value {
         "keys": e.pointer("/chart/keys"),
         "difficulty": etterna_difficulty(e),
         "rate": etterna_rate(e),
+        // a build with the watcher works as the newest does, and isn't asked to update
+        "update": e.get("update").filter(|_| !e.get("version").and_then(Value::as_str).is_some_and(crate::etterna::watcher_in)),
     })
 }
 
@@ -414,6 +433,9 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
     if let Some(exe) = e.as_ref().and_then(|e| e.get("exe")).and_then(Value::as_str) {
         crate::etterna::seen_exe(exe);
     }
+    if let Some(version) = e.as_ref().and_then(|e| e.get("version").or_else(|| e.get("release"))).and_then(Value::as_str) {
+        crate::etterna::seen_version(version);
+    }
     let screen = e.as_ref().and_then(|e| e.get("screen")).and_then(Value::as_str).unwrap_or("");
     let (changed, finished) = {
         let mut s = b.st();
@@ -428,6 +450,15 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
             t.etterna_since = None;
         }
         let before = t.etterna.as_ref().map(etterna_public);
+        let said = e.as_ref().map(etterna_log);
+        if said != t.ett_logged {
+            match &said {
+                Some(line) => log!("{line}"),
+                None if t.ett_logged.is_some() => log!("etterna: closed"),
+                None => {}
+            }
+            t.ett_logged = said;
+        }
         t.etterna = e;
         t.ett_read_at = now_ms();
         let key = t.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str).map(String::from);

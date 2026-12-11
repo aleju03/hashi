@@ -18,7 +18,7 @@ use crate::skin_render::EtternaSkin;
 // ~/.etterna on Linux and its install folder on Windows
 pub(crate) fn locate() -> Option<PathBuf> {
     let mut at: Vec<PathBuf> = std::env::var_os("ETTERNA_DIR").map(PathBuf::from).into_iter().collect();
-    if let Some(exe) = running_exe() {
+    if let Some(exe) = running_exe().or_else(seen) {
         at.extend(exe.ancestors().skip(1).take(2).map(Path::to_path_buf));
     }
     if cfg!(windows) {
@@ -63,17 +63,47 @@ fn running_exe() -> Option<PathBuf> {
     })
 }
 
-// elsewhere the reader says where the Etterna it reads runs from, kept after it closes so an install
-// in a folder of its own is still found
+// where the Etterna the reader last read runs from, kept after it closes so an install in a folder of
+// its own is still found, and set up, once it's closed
 static SEEN_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 pub(crate) fn seen_exe(exe: &str) {
     *SEEN_EXE.lock().unwrap_or_else(|e| e.into_inner()) = Some(PathBuf::from(exe));
 }
 
+fn seen() -> Option<PathBuf> {
+    SEEN_EXE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+// the version of the Etterna last read, "0.74.4 windows" as the reader says it
+static SEEN_VERSION: std::sync::Mutex<Option<(u32, u32, u32)>> = std::sync::Mutex::new(None);
+
+fn version_of(version: &str) -> Option<(u32, u32, u32)> {
+    let mut n = version.split_whitespace().next()?.split('.').map(|p| p.parse().ok());
+    Some((n.next()??, n.next()??, n.next()??))
+}
+
+pub(crate) fn seen_version(version: &str) {
+    if let Some(v) = version_of(version) {
+        *SEEN_VERSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    }
+}
+
+// the noteskin's watcher, which loads new songs, hangs from the overlay Lua can reach from 0.75 on
+const WATCHER_FROM: (u32, u32, u32) = (0, 75, 0);
+
+pub(crate) fn watcher_in(version: &str) -> bool {
+    version_of(version).is_none_or(|v| v >= WATCHER_FROM)
+}
+
+// with no Etterna read yet, the newest is assumed
+pub(crate) fn has_watcher() -> bool {
+    SEEN_VERSION.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|v| v >= WATCHER_FROM)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn running_exe() -> Option<PathBuf> {
-    SEEN_EXE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    seen()
 }
 
 // a file as Etterna names it, "/Songs/…", where it is on disk. Etterna lays the folders in
@@ -108,6 +138,9 @@ pub(crate) struct Install {
     pub profile: PathBuf,
     pub theme: String,
     pub guid: String,
+    // Rebirth before 0.74 turns NoteFieldY around with Reverse; later ones check Reverse where it's
+    // out of scope, so plus is always down
+    pub flips_notefield: bool,
 }
 
 pub(crate) fn find(root: &Path) -> Result<Install, String> {
@@ -123,7 +156,16 @@ pub(crate) fn find(root: &Path) -> Result<Install, String> {
     if guid.is_empty() {
         return Err("Etterna's profile isn't one this can read.".into());
     }
-    Ok(Install { root: root.to_path_buf(), profile, theme: pref("Theme").unwrap_or_else(|| "Rebirth".into()), guid })
+    Ok(Install { root: root.to_path_buf(), profile, theme: pref("Theme").unwrap_or_else(|| "Rebirth".into()), guid, flips_notefield: flips_notefield(root) })
+}
+
+// told by the theme's own code: 0.74 moved the notefield's placement into a command of its own. The
+// theme is in the data folder for a portable install, else with the program
+fn flips_notefield(root: &Path) -> bool {
+    let program = running_exe().or_else(seen);
+    let dirs = std::iter::once(root.to_path_buf()).chain(program.iter().flat_map(|e| e.ancestors().skip(1).take(2).map(Path::to_path_buf)).collect::<Vec<_>>());
+    let file = |d: PathBuf| d.join("Themes").join("Rebirth").join("BGAnimations").join("ScreenGameplay overlay").join("elements").join("_gameplayelements.lua");
+    dirs.into_iter().find_map(|d| std::fs::read_to_string(file(d)).ok()).is_some_and(|t| t.contains("NoteFieldY * (usingReverse and -1") && !t.contains("SetUpNotefieldCommand"))
 }
 
 // Etterna's game for a keycount, the part of the profile its modifiers are kept under
@@ -141,7 +183,7 @@ pub(crate) fn apply(at: &Install, skin: &EtternaSkin, speed: f64, keys: &BTreeMa
     let mods = format!("C{}", cmod(speed, skin.receptor_size / 100.0));
     modifiers(&at.profile.join("Etterna.xml"), &at.root, &skin.name, &mods, skin)?;
     if at.theme == "Rebirth" {
-        player_config(&at.profile.join("Rebirth_settings").join("playerConfig.lua"), skin)?;
+        player_config(&at.profile.join("Rebirth_settings").join("playerConfig.lua"), skin, at.flips_notefield)?;
         if let Some(sheet) = &skin.judgements {
             judgement(&at.root.join("Save").join("Rebirth_settings").join("assetsConfig.lua"), &at.root, &at.guid, sheet)?;
         }
@@ -179,7 +221,7 @@ fn pending(at: &Install, skin: &EtternaSkin, speed: f64, keys: bool, version: &s
     }
     out.push_str("  modes = {\n");
     for l in &skin.layouts {
-        let (xy, size) = mode_values(l);
+        let (xy, size) = mode_values(l, at.flips_notefield);
         let list = |v: &[(&str, f64)]| v.iter().map(|(k, n)| format!("{k} = {n}")).collect::<Vec<_>>().join(", ");
         out.push_str(&format!("    [\"{}K\"] = {{ xy = {{ {} }}, size = {{ {} }}, up = {} }},\n", l.keys, list(&xy), list(&size), l.up));
     }
@@ -190,8 +232,10 @@ fn pending(at: &Install, skin: &EtternaSkin, speed: f64, keys: bool, version: &s
 type Values = Vec<(&'static str, f64)>;
 
 // a keycount's values in the theme's two tables: places, and sizes and gaps
-fn mode_values(l: &crate::skin_render::EtternaLayout) -> (Values, Values) {
-    let xy = vec![("NoteFieldX", l.notefield_x), ("NoteFieldY", l.notefield_y), ("JudgmentX", 0.0), ("JudgmentY", l.judgement_y), ("ComboX", 0.0), ("ComboY", l.combo_y)];
+fn mode_values(l: &crate::skin_render::EtternaLayout, flips: bool) -> (Values, Values) {
+    // played downscroll is Etterna with Reverse
+    let notefield_y = if flips && !l.up { -l.notefield_y } else { l.notefield_y };
+    let xy = vec![("NoteFieldX", l.notefield_x), ("NoteFieldY", notefield_y), ("JudgmentX", 0.0), ("JudgmentY", l.judgement_y), ("ComboX", 0.0), ("ComboY", l.combo_y)];
     let mut size = vec![("NoteFieldSpacing", l.spacing), ("NoteFieldWidth", 1.0), ("NoteFieldHeight", 1.0), ("JudgmentZoom", l.judgement_zoom)];
     if l.own_combo {
         size.push(("ComboZoom", 0.0));
@@ -287,12 +331,12 @@ fn noteskins(root: &Path, game: &str) -> Vec<String> {
 }
 
 // Rebirth's settings are a Lua table it wrote itself: numbers are swapped in place, per keycount
-fn player_config(file: &Path, skin: &EtternaSkin) -> Result<(), String> {
+fn player_config(file: &Path, skin: &EtternaSkin, flips: bool) -> Result<(), String> {
     let mut text = std::fs::read_to_string(file).map_err(|_| "Start Etterna once with this profile, then close it.".to_string())?;
     set_number(&mut text, 0..usize::MAX, "ReceptorSize", skin.receptor_size.round());
     for l in &skin.layouts {
         let mode = format!("[\"{}K\"]", l.keys);
-        let (xy, size) = mode_values(l);
+        let (xy, size) = mode_values(l, flips);
         if let Some(r) = block(&text, "GameplayXYCoordinates", &mode) {
             for (key, v) in xy {
                 set_number(&mut text, r.clone(), key, v);
@@ -434,6 +478,33 @@ mod tests {
         let fixed = super::one_modifiers_block(twice.into());
         assert_eq!(fixed.matches("DefaultModifiers>").count(), 2);
         assert!(super::read_modifiers(&fixed).contains("Hashi"));
+    }
+
+    // 0.72's Rebirth turns NoteFieldY around with Reverse, so downscroll's is stored the other way
+    #[test]
+    fn notefield_y_follows_the_theme() {
+        let dir = std::env::temp_dir().join(format!("hashi-ett-flip-{}", std::process::id()));
+        let elements = dir.join("Themes/Rebirth/BGAnimations/ScreenGameplay overlay/elements");
+        std::fs::create_dir_all(&elements).unwrap();
+        let file = elements.join("_gameplayelements.lua");
+        let old = "local usingReverse = x\nnf:addy(MovableValues.NoteFieldY * (usingReverse and -1 or 1))";
+        std::fs::write(&file, old).unwrap();
+        let flips_old = super::flips_notefield(&dir);
+        std::fs::write(&file, format!("SetUpNotefieldCommand = function(self)\n{old}")).unwrap();
+        let flips_new = super::flips_notefield(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(flips_old && !flips_new);
+        let l = crate::skin_render::EtternaLayout { keys: 4, notefield_x: 0.0, notefield_y: 30.0, spacing: 0.0, judgement_y: 0.0, judgement_zoom: 1.0, combo_y: 0.0, own_combo: false, up: false };
+        let y = |flips| super::mode_values(&l, flips).0.iter().find(|(k, _)| *k == "NoteFieldY").unwrap().1;
+        assert_eq!((y(false), y(true)), (30.0, -30.0));
+    }
+
+    // the watcher that loads new songs came in 0.75: older builds need Ctrl+Q, and are asked to update
+    #[test]
+    fn the_watcher_goes_by_version() {
+        assert!(super::watcher_in("0.75.0 linux") && super::watcher_in("0.75.1 windows") && super::watcher_in("0.76.2"));
+        assert!(!super::watcher_in("0.74.4 windows") && !super::watcher_in("0.72.3"));
+        assert!(super::watcher_in("nightly"));
     }
 
     #[test]

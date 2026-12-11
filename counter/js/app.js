@@ -47,13 +47,27 @@ function statusLine(c) {
   }
 }
 
+// why an open Etterna isn't read: newer than any known build, older, a nightly, or no version found
+function unreadEtterna(ett) {
+  if (ett.unread !== "version") return "Can't be read";
+  // newest first, every release in between read too
+  const reads = ett.reads ?? [];
+  if (ett.standing === "newer") return `${ett.release} isn't supported yet`;
+  if (ett.standing === "older" && reads[0]) return `Update to ${reads[0]}`;
+  if (ett.standing === "unofficial") return "Only official releases can be read";
+  const range = reads.length > 1 ? `${reads.at(-1)} to ${reads[0]}` : reads[0];
+  return range ? `Only ${range} can be read` : "Can't be read";
+}
+
 function now() {
   const { reader } = snapshot;
   const line = (state, name, ...rest) => el("div", { class: `now ${state}` }, el("i"), el("b", {}, name), rest);
   const ett = reader.etterna;
   if (etternaShown(reader)) {
-    if (ett.unread) return line("missing", "Etterna", ett.unread === "version" ? "This version can't be read" : "Can't be read");
-    return line("on", "Etterna", el("span", {}, ETTERNA_SCREENS[ett.screen]));
+    if (ett.unread) return line("missing", "Etterna", unreadEtterna(ett));
+    // an older Etterna is read, and the player asked to update between songs
+    if (ett.update && (ett.screen === "menu" || ett.screen === "select")) return line("missing", "Etterna", `Update to ${ett.update}`);
+    return line(ett.update ? "missing" : "on", "Etterna", el("span", {}, ETTERNA_SCREENS[ett.screen]));
   }
   if (!reader.connected || reader.blocked) return line("missing", "osu!", "Can't be read");
   if (!reader.osu) return line("off", "osu!", "Not open");

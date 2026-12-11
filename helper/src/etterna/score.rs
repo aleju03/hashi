@@ -256,6 +256,9 @@ pub(crate) fn prepare(root: &Path, eval: &Value, since_ms: i64, wait: bool) -> R
     if eval.pointer("/play/failed").and_then(Value::as_bool) == Some(true) {
         return Err("failed".into());
     }
+    if eval.pointer("/play/used_autoplay").and_then(Value::as_bool) == Some(true) {
+        return Err("autoplay was on".into());
+    }
     let keys = n("/chart/keys") as usize;
     // Etterna writes the file as the results come up
     let mut found = None;

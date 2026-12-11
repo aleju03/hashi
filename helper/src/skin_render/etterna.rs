@@ -633,10 +633,17 @@ end
 
 -- Etterna spaces columns evenly, the theme spreading them by its spacing; columns the skin spaces
 -- its own way are put back where it has them, after the theme places them as a song starts
+-- GetDescendant came in 0.74
+local function notefield(top)
+    if top.GetDescendant then return top:GetDescendant("PlayerP1", "NoteField") end
+    local player = top:GetChild("PlayerP1")
+    return player and player:GetChild("NoteField")
+end
+
 local function spread(keys)
     local off = shifts[keys]
     local top = SCREENMAN:GetTopScreen()
-    local nf = off and top and top:GetDescendant("PlayerP1", "NoteField")
+    local nf = off and top and notefield(top)
     if not nf then return end
     local cols = nf:get_column_actors()
     local inc = MovableValues and MovableValues.NoteFieldSpacing or 0
@@ -862,7 +869,8 @@ end
 local function watch(dir)
     HashiFolder = dir
     if HashiWatcherBeat and GetTimeSinceStart() - HashiWatcherBeat < 3 then return end
-    local overlays = SCREENMAN:GetOverlayScreens()
+    -- only 0.75 lets Lua reach the overlay; before it, notefields still pick changes up as they load
+    local overlays = SCREENMAN.GetOverlayScreens and SCREENMAN:GetOverlayScreens()
     local overlay = overlays and overlays[1]
     if overlay then
         overlay:AddChildFromPath(dir .. "Hashi watcher.lua")
