@@ -322,12 +322,18 @@ const SKILLS = {
   lnspeed: ["Speed", "#5ab2f2"],
 };
 
+const SEVEN_K_LN = ["lngeneral", "lntech", "lninverse", "lnrelease"];
+
 // tech and speed read Tech/Speed, in the first one's color, and a skillset with a pattern under it
 // names the strongest: Stream (Bracket)
 function skillFact(tiles) {
   const known = (tiles ?? []).filter((t) => SKILLS[t.id]);
   if (!known.length) return null;
   const ln = known.every((t) => t.id.startsWith("ln"));
+  // a 7K LN chart filed under all four of its skillsets reads as one name
+  if (SEVEN_K_LN.every((id) => known.some((t) => t.id === id))) {
+    return el("span", { class: "skill", style: `color: ${SKILLS.lnhybrid[1]}` }, "LN All-round");
+  }
   const name = known.map((t) => {
     const tag = SKILL_TAGS[t.tags?.[0]];
     return tag ? `${SKILLS[t.id][0]} (${tag})` : SKILLS[t.id][0];
