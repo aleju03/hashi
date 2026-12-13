@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.2.4",
+    "date": "2026-12-13",
+    "changes": [
+      { "kind": "fixed", "text": "Skin editor not following a skin changed in stable" }
+    ]
+  },
+  {
     "version": "1.2.3",
     "date": "2026-12-11",
     "changes": [
