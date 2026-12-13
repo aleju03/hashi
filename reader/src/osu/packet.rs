@@ -394,6 +394,9 @@ fn insert_folders(root: &mut Map<String, Value>, snapshot: &Snapshot) {
     if let Some(beatmap) = snapshot.folder.as_deref() {
         folders.insert("beatmap".to_string(), json!(beatmap));
     }
+    if let Some(skin) = snapshot.skin.as_deref() {
+        folders.insert("skin".to_string(), json!(skin));
+    }
     if !folders.is_empty() {
         root.insert("folders".to_string(), Value::Object(folders));
     }

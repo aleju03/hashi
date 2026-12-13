@@ -329,6 +329,8 @@ pub struct Snapshot {
     /// `[[[settingsClassAddr+0x8]+0xB8]+0x4]` 的 C# 字符串 = osu! cfg 的 `BeatmapDirectory`
     /// **值**（本机观测 = `"Songs"`，是**名字不是路径**；P1-notes F2）。
     pub songs_cfg_value: Option<String>,
+    // stable's skin as set right now; its .cfg only has it once stable closes
+    pub skin: Option<String>,
     /// 绝对 songs 目录：`join(dirname(osu!.exe), cfg 值)` 存在则用它，否则用 cfg 值本身
     /// （镜像参照实现的规则；见 `mod.rs::resolve_songs_folder`）。
     pub songs_folder: Option<String>,

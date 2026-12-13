@@ -345,7 +345,7 @@ impl Config {
             self.from = folder;
             self.read_at = Some(Instant::now());
         }
-        if snapshot.client == Some(Client::Stable) {
+        if snapshot.client == Some(Client::Stable) && raw.pointer("/folders/skin").is_none() {
             if let Some(skin) = &self.skin {
                 raw["folders"]["skin"] = json!(skin);
             }

@@ -1241,6 +1241,7 @@ pub fn read_frame(
             .songs_cfg_value
             .as_deref()
             .map(|value| resolve_songs_folder(&target.image_path, value));
+        snapshot.skin = read_skin(target, settings_class_addr);
     }
     if snapshot.songs_folder.is_none() {
         snapshot.songs_folder = fallback_songs_folder(&target.image_path);
@@ -1262,6 +1263,49 @@ pub fn read_songs_cfg_value(target: &win::Target, settings_class_addr: u32) -> O
     }
     let slot = win::read_u32(target, second.wrapping_add(0x4)).ok()?;
     win::read_csharp_string(target, slot).ok()
+}
+
+// stable's settings are objects its statics point to; a string setting keeps its value at +0x4 and
+// its name at +0xC. where "Skin" sits is found once per game and checked again on every read
+#[cfg(any(windows, target_os = "linux"))]
+struct SkinSetting {
+    game: (u32, u32),
+    at: Option<u32>,
+    looked: std::time::Instant,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn read_skin(target: &win::Target, settings_class_addr: u32) -> Option<String> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static FOUND: Mutex<Option<SkinSetting>> = Mutex::new(None);
+    let is_skin = |setting: u32| {
+        win::read_u32(target, setting.wrapping_add(0xC)).and_then(|name| win::read_csharp_string(target, name)).is_ok_and(|n| n == "Skin")
+    };
+    let game = (target.pid, settings_class_addr);
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let known = found.as_ref().filter(|f| f.game == game);
+    let setting = match known.and_then(|f| f.at).filter(|&at| is_skin(at)) {
+        Some(at) => at,
+        // a look that came up empty isn't repeated every frame
+        None if known.is_some_and(|f| f.looked.elapsed() < Duration::from_secs(5)) => return None,
+        None => {
+            let statics = win::read_u32(target, settings_class_addr).ok()?;
+            let at = (0..0x2000u32)
+                .step_by(4)
+                .filter_map(|off| win::read_u32(target, statics.wrapping_add(off)).ok())
+                .find(|&setting| setting != 0 && is_skin(setting));
+            *found = Some(SkinSetting { game, at, looked: Instant::now() });
+            at?
+        }
+    };
+    let value = win::read_u32(target, setting.wrapping_add(0x4)).ok()?;
+    win::read_csharp_string(target, value).ok().filter(|v| !v.is_empty())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn read_skin(_target: &win::Target, _addr: u32) -> Option<String> {
+    None
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
