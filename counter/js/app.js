@@ -345,11 +345,14 @@ function showTitlebar() {
 // itself again a few times a second for something it doesn't show
 let events = null;
 let eventsLive = false;
+let eventsClock = false;
 
 function listen() {
   events?.close();
   eventsLive = ovWantsLive();
-  events = new EventSource(`${BRIDGE}/events${eventsLive ? "?live=1" : ""}`);
+  eventsClock = ovWantsClock();
+  const asked = [eventsLive && "live=1", eventsClock && "clock=1"].filter(Boolean).join("&");
+  events = new EventSource(`${BRIDGE}/events${asked ? `?${asked}` : ""}`);
   events.onmessage = (ev) => {
     snapshot = JSON.parse(ev.data);
     helperDown = false;
@@ -363,6 +366,7 @@ function listen() {
     else if (snapshot.reader.etterna) snapshot.reader.etterna.live = live;
     render();
   });
+  events.addEventListener("clock", (ev) => ovClock(JSON.parse(ev.data)));
   events.addEventListener("reload", () => location.reload());
   events.addEventListener("skin-player", (ev) => skinPlayerNews(JSON.parse(ev.data)));
   events.onerror = () => {

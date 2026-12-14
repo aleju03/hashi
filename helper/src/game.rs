@@ -86,6 +86,10 @@ pub(crate) struct ReaderState {
     live_sent_at: i64,
     // changed since it was last sent
     live_unsent: bool,
+    // where the song is, as last sent: [osu!, Etterna] each, None outside a play, else whether it's paused
+    clock_paused: [Option<bool>; 2],
+    clock_sent_at: [i64; 2],
+    ett_music_ms: Option<i64>,
     pub lazer_files_dir: PathBuf,
     // stable's folder and its Songs, wherever it's installed
     pub stable_dirs: Option<(PathBuf, PathBuf)>,
@@ -142,6 +146,9 @@ impl ReaderState {
             live: None,
             live_sent_at: 0,
             live_unsent: false,
+            clock_paused: [None; 2],
+            clock_sent_at: [0; 2],
+            ett_music_ms: None,
             lazer_files_dir,
             stable_dirs: None,
             skin: None,
@@ -464,8 +471,16 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
             }
             t.ett_logged = said;
         }
+        let playing = ["ScreenGameplay", "ScreenNetGameplay"].contains(&screen);
         t.etterna = e;
         t.ett_read_at = now_ms();
+        let music = t.etterna.as_ref().and_then(|e| e.get("music_seconds")).and_then(Value::as_f64).filter(|_| playing);
+        let ms = music.map(|s| (s * 1000.0).round() as i64);
+        // Etterna has no pause to read: a song whose time didn't move since the last read
+        let still = ms.is_some() && ms == t.ett_music_ms;
+        t.ett_music_ms = ms;
+        let rate = t.etterna.as_ref().map_or(1.0, etterna_rate);
+        send_clock(b, t, true, ms.map(|ms| Clock { time: ms as f64, read_at: now_ms(), paused: still, rate }));
         let key = t.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str).map(String::from);
         if key != t.ett_chart_for {
             t.ett_chart_for = key.clone();
@@ -615,6 +630,28 @@ fn map_cover(raw: &Value, client: &str) -> Option<Cover> {
 }
 
 const LIVE_EVERY_MS: i64 = 250;
+
+struct Clock {
+    // in the map's own ms, which go by at the rate
+    time: f64,
+    read_at: i64,
+    paused: bool,
+    rate: f64,
+}
+
+// where the song is in a play, for the overlay's map density: a few times a second, at once when it
+// starts, pauses, resumes or ends
+fn send_clock(b: &Bridge, t: &mut ReaderState, etterna: bool, clock: Option<Clock>) {
+    let i = usize::from(etterna);
+    let paused = clock.as_ref().map(|c| c.paused);
+    if paused == t.clock_paused[i] && (clock.is_none() || now_ms() - t.clock_sent_at[i] < LIVE_EVERY_MS) {
+        return;
+    }
+    t.clock_paused[i] = paused;
+    t.clock_sent_at[i] = now_ms();
+    let clock = clock.map(|c| json!({ "time": c.time.round(), "readAt": c.read_at, "paused": c.paused, "rate": c.rate }));
+    b.broadcast_clock(etterna, &clock);
+}
 // ScoreV2's bit in osu!'s mods
 const SCORE_V2: u64 = 1 << 29;
 
@@ -754,6 +791,13 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
             t.map = map;
             b.broadcast();
         }
+        let clock = raw.pointer("/beatmap/time/live").and_then(Value::as_f64).filter(|_| state == "play").map(|time| Clock {
+            time,
+            read_at: raw.pointer("/beatmap/time/readAt").and_then(Value::as_i64).unwrap_or(t.last_frame_at),
+            paused: raw.pointer("/game/pauseMenu").and_then(Value::as_bool) == Some(true) || raw.pointer("/game/paused").and_then(Value::as_bool) == Some(true),
+            rate: t.map.as_ref().and_then(|m| m["rate"].as_f64()).unwrap_or(1.0),
+        });
+        send_clock(b, t, false, clock);
         t.map_cover = t.map.as_ref().and_then(|_| map_cover(&raw, client));
 
         if t.prev_state.as_deref() == Some("resultScreen") && state != "resultScreen" {
@@ -1160,11 +1204,37 @@ mod tests {
         super::on_frame(&b, judged(2));
         settle().await;
         assert!(all.try_recv().is_err());
-        let sent: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).collect();
+        let sent: Vec<_> = std::iter::from_fn(|| asked.try_recv().ok()).filter(|m| m.starts_with("event: live\n")).collect();
         assert_eq!(sent.len(), 2);
         assert!(sent.iter().all(|m| m.starts_with("event: live
 data: ")));
         assert!(sent[0].contains("\"judged\":1") && sent[1].contains("\"judged\":2"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_songs_clock_through_a_play() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        let mut asked = b.live_events.subscribe();
+        let clocks = |rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>| -> Vec<Value> {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|m| m.strip_prefix("event: clock\ndata: ").and_then(|d| serde_json::from_str::<Value>(d.trim()).ok()))
+                .map(|v| v["clock"].clone())
+                .collect()
+        };
+        super::on_frame(&b, frame("stable", "play", 1_000.0));
+        // again too soon: nothing new
+        super::on_frame(&b, frame("stable", "play", 1_100.0));
+        let sent = clocks(&mut asked);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!((sent[0]["time"].as_f64(), sent[0]["paused"].as_bool()), (Some(1_000.0), Some(false)));
+        // a pause goes at once
+        let mut paused = frame("stable", "play", 1_100.0);
+        paused["game"] = json!({ "paused": true });
+        super::on_frame(&b, paused);
+        assert_eq!(clocks(&mut asked).last().map(|c| c["paused"].clone()), Some(json!(true)));
+        super::on_frame(&b, frame("stable", "resultScreen", 1_100.0));
+        assert_eq!(clocks(&mut asked), vec![Value::Null]);
         std::fs::remove_dir_all(dir).ok();
     }
 

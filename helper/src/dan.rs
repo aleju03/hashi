@@ -157,6 +157,7 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
         _ => None,
     };
     let options = dan_calc::Options { rate, od, ..Default::default() };
+    let density = crate::beatmap::parse_chart(&text).ok().and_then(|c| density(&c.notes));
     let Some((Ok(e), etterna)) = estimate(text, options, exact).await else { return (422, json!({ "error": "Couldn't rate this map." })) };
 
     let dan = |d: &dan_calc::Dan| json!({ "label": d.display_name, "ln": d.family == dan_calc::Family::Ln });
@@ -186,10 +187,47 @@ async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate
     };
     v["tiles"] = tiles.into_iter().map(|(id, tags)| json!({ "id": id, "tags": tags })).collect::<Vec<_>>().into();
     v["msdLn"] = msd_ln.into();
+    v["density"] = density.into();
     let mut s = b.st();
     s.dans.done.push_front((key, v.clone()));
     s.dans.done.truncate(KEEP);
     (200, v)
+}
+
+// how many notes there are along the map, from its first note to its last, as Mania Tracker draws
+// it under a map's preview: smoothed, the busiest stretch 1
+fn density(notes: &[crate::beatmap::Note]) -> Option<Value> {
+    const BUCKETS: usize = 96;
+    let from = notes.iter().map(|n| n.time).fold(f64::INFINITY, f64::min);
+    let to = notes.iter().map(|n| n.end_time.max(n.time)).fold(f64::NEG_INFINITY, f64::max);
+    if !(to > from) {
+        return None;
+    }
+    let width = (to - from) / BUCKETS as f64;
+    let bucket = |t: f64| (((t - from) / width) as usize).min(BUCKETS - 1);
+    let mut counts = [0.0f64; BUCKETS];
+    for n in notes {
+        let start = bucket(n.time);
+        counts[start] += if n.is_hold { 0.75 } else { 1.0 };
+        if n.is_hold && n.end_time > n.time {
+            for c in &mut counts[start..=bucket(n.end_time).max(start)] {
+                *c += 0.18;
+            }
+        }
+    }
+    let smoothed: Vec<f64> = (0..BUCKETS)
+        .map(|i| {
+            let prev = if i > 0 { counts[i - 1] } else { counts[i] };
+            let next = counts.get(i + 1).copied().unwrap_or(counts[i]);
+            prev * 0.25 + counts[i] * 0.5 + next * 0.25
+        })
+        .collect();
+    let max = smoothed.iter().copied().fold(0.0, f64::max);
+    if max <= 0.0 {
+        return None;
+    }
+    let values: Vec<f64> = smoothed.iter().map(|v| ((v / max).powf(0.72) * 1000.0).round() / 1000.0).collect();
+    Some(json!({ "from": from, "to": to, "values": values }))
 }
 
 type Rated = (Result<dan_calc::Estimate, dan_calc::Error>, Option<[f64; 8]>);
@@ -288,6 +326,10 @@ mod tests {
         assert!(one["msd"].as_f64().is_some_and(|m| m > 10.0), "{one}");
         assert!(one["dan"]["label"].is_string(), "{one}");
         assert!(one["tiles"][0]["id"].is_string() && one["tiles"][0]["tags"].is_array(), "{one}");
+        let values = one["density"]["values"].as_array().unwrap();
+        assert_eq!(values.len(), 96);
+        assert!(values.iter().all(|v| v.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))) && values.iter().any(|v| v == 1.0), "{one}");
+        assert!(one["density"]["to"].as_f64() > one["density"]["from"].as_f64(), "{one}");
 
         select(1.3, &[]);
         let (_, faster) = super::selected(&b, &md5).await;

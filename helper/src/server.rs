@@ -54,7 +54,8 @@ fn redirect(to: &str) -> Response<Body> {
     Response::builder().status(StatusCode::FOUND).header(header::LOCATION, to).body(Body::empty()).unwrap()
 }
 
-fn stream(first: Option<String>, mut rx: broadcast::Receiver<Arc<str>>, mut live: Option<broadcast::Receiver<Arc<str>>>, b: Option<Arc<Bridge>>) -> Response<Body> {
+// `live`: the play's events the page asked for, by their names
+fn stream(first: Option<String>, mut rx: broadcast::Receiver<Arc<str>>, mut live: Option<(broadcast::Receiver<Arc<str>>, Vec<&'static str>)>, b: Option<Arc<Bridge>>) -> Response<Body> {
     let body = async_stream::stream! {
         if let Some(first) = first {
             yield Ok::<Bytes, Infallible>(Bytes::from(first));
@@ -71,8 +72,10 @@ fn stream(first: Option<String>, mut rx: broadcast::Receiver<Arc<str>>, mut live
                     },
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                m = async { match live.as_mut() { Some(l) => l.recv().await, None => std::future::pending().await } } => match m {
-                    Ok(text) => yield Ok(Bytes::from(text.to_string())),
+                m = async { match live.as_mut() { Some((l, _)) => l.recv().await, None => std::future::pending().await } } => match m {
+                    Ok(text) => if live.as_ref().is_some_and(|(_, names)| names.iter().any(|n| text.strip_prefix("event: ").is_some_and(|t| t.starts_with(&format!("{n}\n"))))) {
+                        yield Ok(Bytes::from(text.to_string()));
+                    },
                     // the next one says all of it again
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => live = None,
@@ -392,8 +395,10 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         }
         if path == "/events" {
             let first = format!("retry: 2000\ndata: {}\n\n", b.snapshot());
-            // ?live=1: the page shows a play's accuracy as it goes
-            let live = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "live=1")).then(|| b.live_events.subscribe());
+            // ?live=1: the page shows a play's accuracy as it goes, ?clock=1 where its song is
+            let asked = |p: &str| req.uri().query().is_some_and(|q| q.split('&').any(|x| x == p));
+            let names: Vec<&'static str> = [("live=1", "live"), ("clock=1", "clock")].into_iter().filter(|(p, _)| asked(p)).map(|(_, n)| n).collect();
+            let live = (!names.is_empty()).then(|| (b.live_events.subscribe(), names));
             return stream(Some(first), b.events.subscribe(), live, Some(b.clone()));
         }
         return empty(404);

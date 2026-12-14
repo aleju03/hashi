@@ -390,6 +390,12 @@ impl Bridge {
 
     // a play's accuracy as it goes, to the pages that asked for it and no others: it changes a few
     // times a second, and in a snapshot every page would draw itself again each time
+    pub(crate) fn broadcast_clock(&self, etterna: bool, clock: &Option<Value>) {
+        if self.live_events.receiver_count() > 0 {
+            let _ = self.live_events.send(format!("event: clock\ndata: {}\n\n", json!({ "etterna": etterna, "clock": clock })).into());
+        }
+    }
+
     pub(crate) fn broadcast_live(&self, etterna: bool, live: &Option<Value>) {
         if self.live_events.receiver_count() > 0 {
             let _ = self.live_events.send(format!("event: live

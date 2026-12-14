@@ -29,7 +29,7 @@ const OV_ROWS = [[5, "5"], [8, "8"], [10, "10"], [15, "15"]];
 const OV_FRESH_MS = 3 * 60_000;
 
 // what a stream link can say, and what it means when it doesn't
-const STREAM_DEFAULTS = { view: "now", bg: 85, art: 1, playing: "show", rows: 8, live: 1, last: 1 };
+const STREAM_DEFAULTS = { view: "now", bg: 85, art: 1, playing: "show", rows: 8, live: 1, density: 1, last: 1 };
 
 function streamSettings() {
   const q = new URLSearchParams(location.search);
@@ -44,12 +44,13 @@ function streamSettings() {
     playing: OV_PLAYING.some(([k]) => k === q.get("playing")) ? q.get("playing") : STREAM_DEFAULTS.playing,
     rows: Math.round(num("rows", ...OV_ROWS_RANGE)),
     live: num("live", 0, 1) === 1,
+    density: num("density", 0, 1) === 1,
     last: num("last", 0, 1) === 1,
   };
 }
 
 const ov = {
-  set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, art: true, status: true, live: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
+  set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, art: true, status: true, live: true, density: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
   open: false,
   holding: false,
   sent: { size: "", through: null, blur: null, open: false, grow: 0 },
@@ -76,6 +77,9 @@ const ov = {
   seen: new Map(),
   // the leaderboard rows last shown, kept up dimmed while the next map's are loading
   rows: null,
+  // the selected map's density, and where the song is in a play: osu!'s and Etterna's
+  density: null,
+  clocks: { osu: null, ett: null },
 };
 
 // the card is drawn again on every change, so something that animates in carries when it first
@@ -89,12 +93,14 @@ function overlayButton() {
   return el("button", { class: "overlay-go", title: "Overlay mode", onclick: () => windowAction("overlay/on") }, icon(PIP));
 }
 
-const ovWantsLive = () => OVERLAY && ov.set.live && (!STREAM || ov.set.view === "now");
+const ovNowView = () => OVERLAY && (!STREAM || ov.set.view === "now");
+const ovWantsLive = () => ovNowView() && ov.set.live;
+const ovWantsClock = () => ovNowView() && ov.set.density;
 
 function ovSave(change = () => {}) {
   change(ov.set);
   if (!STREAM) store(OV_KEY, ov.set);
-  if (ovWantsLive() !== eventsLive) listen();
+  if (ovWantsLive() !== eventsLive || ovWantsClock() !== eventsClock) listen();
   render();
 }
 
@@ -220,6 +226,67 @@ function ovLive(live, opening = null) {
     el("div", { class: "cols" }, groups.map((g) => el("span", { class: "group", style: `flex: ${g.length}` }, g.map(({ c, i }) => column(c, i))))));
 }
 
+// the map's density along it, as Mania Tracker draws it under a preview. kept from one draw to the
+// next, so in a play the part played so far fills in between them
+function ovDensity() {
+  const d = picked?.data?.density;
+  if (!ov.set.density || !d?.values?.length) return null;
+  if (ov.density?.key !== picked.key) ov.density = { key: picked.key, d, node: ovDensityNode(d.values), last: null, frame: 0 };
+  ovProgress();
+  return ov.density.node;
+}
+
+function ovDensityNode(values) {
+  const [w, h] = [1000, 100];
+  const n = values.length;
+  const pts = values.map((v, i) => [(i * w) / (n - 1 || 1), h - Math.max(0, Math.min(1, v)) * h]);
+  const at = ([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`;
+  let curve = "";
+  for (let i = 0; i < n - 1; i++) curve += ` Q ${at(pts[i])} ${at([(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2])}`;
+  const edge = `M ${at(pts[0])}${curve} L ${at(pts[n - 1])}`;
+  const area = `M 0 ${h} L ${at(pts[0])}${curve} L ${at(pts[n - 1])} L ${w} ${h} Z`;
+  const layer = (cls) => svg("svg", { class: cls, viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" },
+    svg("defs", {}, svg("linearGradient", { id: `ov-density-${cls}`, x1: 0, y1: 0, x2: 0, y2: 1 },
+      svg("stop", { offset: "0%", "stop-color": "currentColor", "stop-opacity": 0.4 }),
+      svg("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": 0.1 }))),
+    svg("path", { class: "area", d: area, fill: `url(#ov-density-${cls})` }),
+    svg("path", { class: "edge", d: edge, "vector-effect": "non-scaling-stroke" }));
+  return el("div", { class: "ov-density" }, layer("all"), layer("done"), layer("head"), el("span", { class: "left", title: "Time left" }));
+}
+
+// { etterna, clock: { time, readAt, paused, rate } }, the clock null outside a play
+function ovClock({ etterna, clock }) {
+  ov.clocks[etterna ? "ett" : "osu"] = clock;
+  ovProgress();
+}
+
+// how far into the map the song is, carried on from its last reading at the play's rate. it stays
+// where it ended on the results
+function ovProgress() {
+  const dn = ov.density;
+  if (!dn || !snapshot) return;
+  const c = ov.clocks[ovEtterna() ? "ett" : "osu"];
+  let p = null;
+  // to the last note, in the time it takes at the play's rate
+  let left = "";
+  const going = !!c && ovPlaying();
+  if (going) {
+    const time = c.paused ? c.time : c.time + Math.min(Math.max(0, Date.now() - c.readAt), 1000) * c.rate;
+    p = dn.last = Math.max(0, Math.min(1, (time - dn.d.from) / (dn.d.to - dn.d.from)));
+    const s = Math.ceil(Math.max(0, dn.d.to - time) / (c.rate || 1) / 1000);
+    left = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  } else if (ovResults() && dn.last != null) p = dn.last;
+  else dn.last = null;
+  const label = dn.node.lastChild;
+  if (label.textContent !== left) label.textContent = left;
+  dn.node.classList.toggle("going", p != null);
+  dn.node.style.setProperty("--p", p ?? 1);
+  if (going && !c.paused && !dn.frame) dn.frame = requestAnimationFrame(() => {
+    dn.frame = 0;
+    if (ov.density === dn) ovProgress();
+  });
+}
+
 function ovNow(map) {
   const last = snapshot.plays[0];
   const playing = ovPlaying();
@@ -232,6 +299,7 @@ function ovNow(map) {
     map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty),
     live ? ovLive(live) : !ov.set.last ? null : fresh ? ovResult(last, map)
       : last && !playing && (!STREAM && ov.lastOpen === last.id ? ovResult(last, map, true) : ovLast(last)),
+    map && ovDensity(),
   ];
 }
 
@@ -314,6 +382,7 @@ function ovSettings() {
     row("Map art", switchButton(s.art, "Map art", () => ovSave((x) => (x.art = !x.art)))),
     row("While playing", segs(OV_PLAYING, s.playing, (p) => ovSave((x) => (x.playing = p)), "While playing")),
     row("Live accuracy", switchButton(s.live, "Live accuracy", () => ovSave((x) => (x.live = !x.live)))),
+    row("Map density", switchButton(s.density, "Map density", () => ovSave((x) => (x.density = !x.density)))),
     row("Last play", switchButton(s.last, "Last play", () => ovSave((x) => (x.last = !x.last)))),
     el("p", { class: "ov-hint" }, "Drag its edges or corner to resize it."),
     // the overlay never takes focus on Windows, so osu! reading the mouse itself gets these clicks too
@@ -740,6 +809,7 @@ function streamSection() {
     row("Map art", null, switchButton(!!p.art, "Map art", () => setStream((x) => (x.art = x.art ? 0 : 1)))),
     row("While playing", null, segs(OV_PLAYING, p.playing, (v) => setStream((x) => (x.playing = v)), "While playing")),
     p.view === "now" && row("Live accuracy", "Each hand's and column's accuracy during a play.", switchButton(!!p.live, "Live accuracy", () => setStream((x) => (x.live = x.live ? 0 : 1)))),
+    p.view === "now" && row("Map density", "How busy the map is along its length, filled in as it's played.", switchButton(!!p.density, "Map density", () => setStream((x) => (x.density = x.density ? 0 : 1)))),
     p.view === "now" && row("Last play", null, switchButton(!!p.last, "Last play", () => setStream((x) => (x.last = x.last ? 0 : 1)))),
     el("div", { class: "setting stream-link" },
       el("div", { class: "text" },
