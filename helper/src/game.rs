@@ -841,9 +841,10 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
         }
 
         // multiplayer results aren't resultScreen: stable has its own ranking screens, and to the
-        // reader lazer goes straight back to the room (or the playlist)
+        // reader lazer goes straight back to the room (or the playlist). a lazer play left for song
+        // select or the menu was quit before its results, lazer kept no score or replay of it
         let room_results = if client == "lazer" {
-            !["play", "resultScreen"].contains(&state.as_str())
+            !["play", "resultScreen", "selectPlay", "menu"].contains(&state.as_str())
         } else {
             ["rankingVs", "rankingTeam", "rankingTagCoop"].contains(&state.as_str())
         };
@@ -1268,6 +1269,15 @@ data: ")));
         let mut frames = play.to_vec();
         frames.extend([lazer("play", 0.0), lazer("play", 91_000.0), lazer("resultScreen", 91_000.0), lazer("selectPlay", 0.0)]);
         assert_eq!(captured(&frames), 2);
+    }
+
+    // lazer's results screen v2 isn't one the reader names, quitting at the end skips results
+    #[tokio::test]
+    async fn lazer_plays_quit_past_the_last_note_are_not_captured() {
+        let lazer = |state, live| frame("lazer", state, live);
+        assert_eq!(captured(&[lazer("selectPlay", 0.0), lazer("play", 0.0), lazer("play", 91_000.0), lazer("", 91_000.0), lazer("selectPlay", 0.0)]), 1);
+        assert_eq!(captured(&[lazer("selectPlay", 0.0), lazer("play", 0.0), lazer("play", 91_000.0), lazer("selectPlay", 91_000.0)]), 0);
+        assert_eq!(captured(&[lazer("selectPlay", 0.0), lazer("play", 0.0), lazer("play", 91_000.0), lazer("menu", 91_000.0)]), 0);
     }
 
     #[test]
