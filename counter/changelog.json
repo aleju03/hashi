@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.2.5",
+    "date": "2026-12-14",
+    "changes": [
+      { "kind": "new", "text": "Added map density and time left to the overlay" },
+      { "kind": "new", "text": "Added low end 7K LN dans (0 to 3)" },
+      { "kind": "new", "text": "Added a Songs folder setting for stable" },
+      { "kind": "fixed", "text": "Stable plays not being sent with Songs on another drive" }
+    ]
+  },
+  {
     "version": "1.2.4",
     "date": "2026-12-13",
     "changes": [
