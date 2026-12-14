@@ -498,6 +498,45 @@ pub fn fallback_songs_folder(image_path: &std::path::Path) -> Option<String> {
     None
 }
 
+// BeatmapDirectory as the player's .cfg has it, for when it can't be read from the game. looked at
+// again every few seconds rather than on every frame
+pub fn cfg_songs_folder(image_path: &std::path::Path) -> Option<String> {
+    use std::time::{Duration, Instant};
+    static READ: Mutex<Option<(std::path::PathBuf, Instant, Option<String>)>> = Mutex::new(None);
+    let game = image_path.parent()?;
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((dir, at, folder)) = read.as_ref() {
+        if dir == game && at.elapsed() < Duration::from_secs(10) {
+            return folder.clone();
+        }
+    }
+    let folder = stable_cfg(game)
+        .and_then(|cfg| std::fs::read_to_string(cfg).ok())
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                (k.trim() == "BeatmapDirectory").then(|| v.trim().to_string()).filter(|v| !v.is_empty())
+            })
+        })
+        .map(|value| resolve_songs_folder(image_path, &value))
+        .filter(|folder| std::path::Path::new(folder).is_dir());
+    *read = Some((game.to_path_buf(), Instant::now(), folder.clone()));
+    folder
+}
+
+// osu!.<name>.cfg, the newest when several people have played on this copy
+pub fn stable_cfg(game: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(game)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            name.starts_with("osu!.") && name.ends_with(".cfg") && name != "osu!.cfg"
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
 pub fn resolve_songs_folder(image_path: &std::path::Path, value: &str) -> String {
     let candidate = match image_path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join(value),
@@ -568,3 +607,17 @@ pub fn state_json(reader: &Reader) -> Value {
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn songs_from_the_cfg() {
+        let game = std::env::temp_dir().join(format!("hashi-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(game.join("Maps")).unwrap();
+        std::fs::write(game.join("osu!.cfg"), "BeatmapDirectory = Wrong\n").unwrap();
+        std::fs::write(game.join("osu!.player.cfg"), "Skin = x\nBeatmapDirectory = Maps\n").unwrap();
+        let exe = game.join("osu!.exe");
+        assert_eq!(super::cfg_songs_folder(&exe), Some(game.join("Maps").to_string_lossy().into_owned()));
+        std::fs::remove_dir_all(&game).unwrap();
+    }
+}

@@ -4,7 +4,7 @@
 // frames: [[time, keys], ...] } }, reset when they start over. it leaves once its stdin closes. on linux only this file needs
 // cap_sys_ptrace, not the app with its webview
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -330,7 +330,7 @@ impl Config {
         };
         if folder != self.from || self.read_at.is_none_or(|at| at.elapsed() >= CONFIG_EVERY) {
             let file = folder.as_ref().and_then(|(client, dir)| match client {
-                Client::Stable => stable_cfg(Path::new(dir)),
+                Client::Stable => osu_reader::osu::stable_cfg(Path::new(dir)),
                 Client::Lazer => Path::new(dir).parent().map(|dir| dir.join("game.ini")),
             });
             let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
@@ -355,19 +355,6 @@ impl Config {
             raw["profile"]["name"] = json!(name);
         }
     }
-}
-
-// osu!.<name>.cfg, the newest when several people have played on this copy
-fn stable_cfg(game: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(game)
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            name.starts_with("osu!.") && name.ends_with(".cfg") && name != "osu!.cfg"
-        })
-        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-        .map(|e| e.path())
 }
 
 // in percent. stable's scores a 300 and a perfect alike, lazer and ScoreV2 a perfect a little higher

@@ -1243,6 +1243,11 @@ pub fn read_frame(
             .map(|value| resolve_songs_folder(&target.image_path, value));
         snapshot.skin = read_skin(target, settings_class_addr);
     }
+    // the player's .cfg first: what's read from the game can be the default Songs next to it, there
+    // empty when the maps are on another drive
+    if let Some(folder) = cfg_songs_folder(&target.image_path) {
+        snapshot.songs_folder = Some(folder);
+    }
     if snapshot.songs_folder.is_none() {
         snapshot.songs_folder = fallback_songs_folder(&target.image_path);
     }
