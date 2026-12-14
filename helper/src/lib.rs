@@ -418,6 +418,9 @@ data: {}
                 .map(|(_, i)| i)
                 .collect()
         };
+        let picked = s.config.settings.as_ref().and_then(|x| x.songs_dir.clone());
+        let found = s.reader.stable_dirs.as_ref().map(|(_, songs)| songs.to_string_lossy().into_owned());
+        let songs = (picked.is_some() || found.is_some()).then(|| json!({ "picked": picked.is_some(), "missing": !picked.as_ref().or(found.as_ref()).is_some_and(|p| Path::new(p).is_dir()), "path": picked.or(found) }));
         json!({
             "version": VERSION,
             "sessionStartedAt": self.session_started_at,
@@ -451,6 +454,8 @@ data: {}
             // stands in for the account name when there's none
             "player": s.queue.items.iter().filter(|i| i.play.player_name.as_str().is_some_and(|n| !n.is_empty())).max_by(|a, b| a.captured_at.cmp(&b.captured_at)).map(|i| &i.play.player_name),
             "thumb": if s.config.settings.as_ref().is_some_and(|x| x.thumb_right) { "right" } else { "left" },
+            // only for someone who plays stable
+            "songs": songs,
             "guideRead": s.config.settings.as_ref().is_some_and(|x| x.guide_read),
             // what to tell someone whose metronome stays silent
             "soundHelp": if !cfg!(target_os = "linux") {
@@ -473,7 +478,26 @@ data: {}
     }
 
     pub(crate) fn songs_dir(&self) -> PathBuf {
-        self.st().reader.stable_dirs.as_ref().map(|(_, songs)| songs.clone()).unwrap_or_else(|| self.env.songs_dir.clone())
+        let s = self.st();
+        let picked = s.config.settings.as_ref().and_then(|x| x.songs_dir.as_deref()).map(PathBuf::from);
+        picked.or_else(|| s.reader.stable_dirs.as_ref().map(|(_, songs)| songs.clone())).unwrap_or_else(|| self.env.songs_dir.clone())
+    }
+
+    // None goes back to the folder the reader finds
+    pub(crate) async fn set_songs_dir(self: &Arc<Self>, dir: Option<PathBuf>) -> bool {
+        match &dir {
+            Some(d) => log!("songs folder picked: {}", d.display()),
+            None => log!("songs folder back to the one osu! says"),
+        }
+        {
+            let mut s = self.st();
+            s.config.settings.get_or_insert_with(Default::default).songs_dir = dir.map(|d| d.to_string_lossy().into_owned());
+            // worked out again on the reader's next line
+            s.reader.stable_folders = None;
+        }
+        let saved = self.save_config().await;
+        self.broadcast();
+        saved
     }
 
     pub fn theme(&self) -> (u16, u8) {

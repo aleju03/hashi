@@ -41,6 +41,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 
 [target.'cfg(target_os = "linux")'.dependencies]

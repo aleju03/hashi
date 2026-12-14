@@ -92,7 +92,7 @@ pub(crate) struct ReaderState {
     // the skin's folder name, stable's
     pub skin: Option<String>,
     // as the reader last reported them, a wine drive other than Z: is looked up on disk
-    stable_folders: Option<(String, String)>,
+    pub(crate) stable_folders: Option<(String, String)>,
     pub last_frame_at: i64,
     pub last_frame: Option<Value>,
     prev_state: Option<String>,
@@ -682,6 +682,7 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
         let mut s = b.st();
         own_play(&mut raw, s.config.connection.as_ref().and_then(|c| str_of(Some(&c.username))));
         let live = live_accuracy(&raw, s.config.settings.as_ref());
+        let picked_songs = s.config.settings.as_ref().and_then(|x| x.songs_dir.as_deref()).map(PathBuf::from);
         let t = &mut s.reader;
         t.last_frame_at = now_ms();
         if !t.osu {
@@ -707,10 +708,11 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
             let folders = (folder("game"), folder("songs"));
             if t.stable_folders.as_ref() != Some(&folders) {
                 let game = local_path(&folders.0);
-                let songs = game.as_deref().and_then(|g| songs_path(g, &folders.1));
+                let songs = picked_songs.or_else(|| game.as_deref().and_then(|g| songs_path(g, &folders.1)));
                 if let (Some(game), Some(songs)) = (game, songs) {
                     if t.stable_dirs.as_ref() != Some(&(game.clone(), songs.clone())) && game.is_dir() {
-                        log!("osu! is in {}, its songs in {}", game.display(), songs.display());
+                        let missing = if songs.is_dir() { "" } else { " (not found)" };
+                        log!("osu! is in {}, its songs in {}{missing}", game.display(), songs.display());
                         t.stable_dirs = Some((game, songs));
                     }
                 }

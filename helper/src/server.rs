@@ -687,6 +687,27 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             let ok = b.set_ui_scale(percent).await;
             return saved(b, ok);
         }
+        if path == "/songs-dir/pick" {
+            let from = b.songs_dir();
+            let picked = tokio::task::spawn_blocking(move || {
+                let dialog = rfd::FileDialog::new().set_title("Your osu! Songs folder");
+                if from.is_dir() { dialog.set_directory(from) } else { dialog }.pick_folder()
+            })
+            .await
+            .ok()
+            .flatten();
+            return match picked {
+                Some(dir) => {
+                    let ok = b.set_songs_dir(Some(dir)).await;
+                    saved(b, ok)
+                }
+                None => json(200, &b.snapshot()),
+            };
+        }
+        if path == "/songs-dir/reset" {
+            let ok = b.set_songs_dir(None).await;
+            return saved(b, ok);
+        }
         if path == "/on-top/on" || path == "/on-top/off" {
             let ok = b.set_on_top(path == "/on-top/on").await;
             return saved(b, ok);

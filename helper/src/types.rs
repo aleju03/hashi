@@ -88,6 +88,9 @@ pub struct Settings {
     // the finger on each column, by key count ("4": ["ring", "index", "index", "middle"]). unset is the usual layout
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fingers: std::collections::BTreeMap<String, Vec<String>>,
+    // stable's Songs as picked by the player, over the one the reader finds
+    #[serde(default, rename = "songsDir", skip_serializing_if = "Option::is_none")]
+    pub songs_dir: Option<String>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }

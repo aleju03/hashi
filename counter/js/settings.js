@@ -222,6 +222,17 @@ function uiScaleSlider() {
   return u;
 }
 
+function songsSetting() {
+  const s = snapshot.songs;
+  return el("div", { class: "setting" },
+    el("div", { class: "text" },
+      el("span", { class: "title" }, "osu! Songs folder"),
+      el("span", { class: "line path" }, s.path),
+      s.missing && el("span", { class: "line warn" }, "This folder isn't there.")),
+    s.picked && el("button", { class: "link reset", disabled: slow, onclick: () => action("songs-dir/reset") }, "Reset"),
+    el("button", { class: "key go", disabled: slow, onclick: () => action("songs-dir/pick") }, "Change"));
+}
+
 function toggle(title, on, path, note, cls = "") {
   return el("div", { class: `setting${cls}` },
     el("div", { class: "text" },
@@ -263,6 +274,7 @@ function settings(c, host, reconnect) {
     snapshot.startInTray != null && toggle("Start in the tray", snapshot.startInTray, "start-in-tray"),
     snapshot.onTop != null && toggle("Always on top", snapshot.onTop, "on-top", "The window stays above other windows."),
     snapshot.uiScale != null && uiScaleSetting(),
+    snapshot.songs && songsSetting(),
   ].filter(Boolean);
   return el("div", { class: "settings" },
     el("div", { class: "head" },

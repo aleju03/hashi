@@ -79,6 +79,10 @@
   color: var(--osu-f1);
 }
 
+.setting .line.path {
+  overflow-wrap: anywhere;
+}
+
 .setting.is-sharing .line {
   color: var(--good);
 }
