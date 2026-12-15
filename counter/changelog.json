@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.2.6",
+    "date": "2026-12-14",
+    "changes": [
+      { "kind": "fixed", "text": "Overlay map density fixes" }
+    ]
+  },
+  {
     "version": "1.2.5",
     "date": "2026-12-14",
     "changes": [
