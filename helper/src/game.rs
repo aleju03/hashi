@@ -643,6 +643,9 @@ struct Clock {
 // starts, pauses, resumes or ends
 fn send_clock(b: &Bridge, t: &mut ReaderState, etterna: bool, clock: Option<Clock>) {
     let i = usize::from(etterna);
+    // a play's first reading counts as still: whether the song moves only shows on the second, and
+    // stable's sits at its start while the map fades in
+    let clock = clock.map(|c| Clock { paused: c.paused || t.clock_paused[i].is_none(), ..c });
     let paused = clock.as_ref().map(|c| c.paused);
     if paused == t.clock_paused[i] && (clock.is_none() || now_ms() - t.clock_sent_at[i] < LIVE_EVERY_MS) {
         return;
@@ -879,9 +882,10 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
             }
         }
 
-        // lazer's loading screen is a play to the reader, the song still where its preview is: no
-        // clock until the play's own time was seen at its start
-        let started = state == "play" && (t.saw_start || client != "lazer");
+        // a play still loading is a play to the reader, the song still where its preview is: all of
+        // lazer's loading screen, stable's for as long as the map takes. no clock until the play's own
+        // time was seen at its start
+        let started = state == "play" && t.saw_start;
         let clock = raw.pointer("/beatmap/time/live").and_then(Value::as_f64).filter(|_| started).map(|time| Clock {
             time,
             read_at: raw.pointer("/beatmap/time/readAt").and_then(Value::as_i64).unwrap_or(t.last_frame_at),
@@ -1226,12 +1230,18 @@ data: ")));
                 .map(|v| v["clock"].clone())
                 .collect()
         };
+        // still loading, the song at its preview: nothing until the play is at its start
+        super::on_frame(&b, frame("stable", "play", 40_000.0));
+        assert!(clocks(&mut asked).is_empty());
+        // the first reading goes as still, the next says it's moving
+        super::on_frame(&b, frame("stable", "play", -500.0));
         super::on_frame(&b, frame("stable", "play", 1_000.0));
         // again too soon: nothing new
         super::on_frame(&b, frame("stable", "play", 1_100.0));
         let sent = clocks(&mut asked);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!((sent[0]["time"].as_f64(), sent[0]["paused"].as_bool()), (Some(1_000.0), Some(false)));
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!((sent[0]["time"].as_f64(), sent[0]["paused"].as_bool()), (Some(-500.0), Some(true)));
+        assert_eq!((sent[1]["time"].as_f64(), sent[1]["paused"].as_bool()), (Some(1_000.0), Some(false)));
         // a pause goes at once
         let mut paused = frame("stable", "play", 1_100.0);
         paused["game"] = json!({ "paused": true });
@@ -1239,7 +1249,7 @@ data: ")));
         assert_eq!(clocks(&mut asked).last().map(|c| c["paused"].clone()), Some(json!(true)));
         super::on_frame(&b, frame("stable", "resultScreen", 1_100.0));
         assert_eq!(clocks(&mut asked), vec![Value::Null]);
-        // lazer's loading screen, the song at its preview: nothing until the play is at its start
+        // lazer's loading screen the same
         super::on_frame(&b, frame("lazer", "selectPlay", 40_000.0));
         super::on_frame(&b, frame("lazer", "play", 40_500.0));
         assert!(clocks(&mut asked).is_empty());
