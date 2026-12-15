@@ -225,7 +225,10 @@ fn overlay(app: &AppHandle, on: bool) {
         }
         match window.build() {
             #[cfg(windows)]
-            Ok(w) => trim_context_menu(&w),
+            Ok(w) => {
+                trim_context_menu(&w);
+                front::follow(app.clone());
+            }
             #[cfg(not(windows))]
             Ok(_) => {}
             Err(e) => {
@@ -508,6 +511,95 @@ mod hypr {
     // its window never hears where it was moved to
     pub fn place() -> Option<(f64, f64)> {
         find("Hashi overlay").map(|(_, at)| at)
+    }
+}
+
+// the card is above the game, not above what's opened over it: it goes behind the window that takes
+// the game's place in front, and back on top with the game. behind, not hidden, for a second screen
+#[cfg(windows)]
+mod front {
+    use super::*;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowThreadProcessId, SetWindowPos, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, WS_EX_TOPMOST,
+    };
+
+    const CHECK_EVERY: Duration = Duration::from_millis(150);
+    // an overlay closed and opened again leaves the thread of the one before
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Card {
+        OnTop,
+        // off the top, with the desktop or the taskbar in front and no window yet to go behind
+        Loose,
+        Behind,
+    }
+
+    pub fn follow(app: AppHandle) {
+        let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || {
+            let mut card = Card::OnTop;
+            // until the game's been in front the card stays up, or it'd open behind a browser
+            let mut game_seen = false;
+            let mut last = 0;
+            loop {
+                std::thread::sleep(CHECK_EVERY);
+                if LATEST.load(Ordering::SeqCst) != run || app.get_webview_window(OVERLAY).is_none() {
+                    return;
+                }
+                let Some((window, pid)) = in_front() else { continue };
+                if window == last || pid == std::process::id() {
+                    continue;
+                }
+                let Some(program) = crate::player::hush::program(pid) else { continue };
+                last = window;
+                let game = crate::player::hush::is_osu(&program) || program.eq_ignore_ascii_case("etterna.exe");
+                game_seen |= game;
+                let next = match card {
+                    _ if game => Card::OnTop,
+                    _ if !game_seen => continue,
+                    Card::Behind => continue,
+                    _ if can_go_behind(window) => Card::Behind,
+                    _ => Card::Loose,
+                };
+                if next == card {
+                    continue;
+                }
+                card = next;
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let Some(w) = handle.get_webview_window(OVERLAY) else { return };
+                    let _ = w.set_always_on_top(next == Card::OnTop);
+                    // only off the top, it'd still be above every ordinary window
+                    if let (Card::Behind, Ok(ours)) = (next, w.hwnd()) {
+                        // SAFETY: a window closed meanwhile makes it fail, nothing else
+                        unsafe { SetWindowPos(ours.0 as HWND, window as HWND, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                    }
+                });
+            }
+        });
+    }
+
+    // as a number, a window handle can't go to another thread
+    fn in_front() -> Option<(isize, u32)> {
+        // SAFETY: plain queries, a window gone in between gives no process
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, &mut pid);
+            (pid != 0).then_some((window as isize, pid))
+        }
+    }
+
+    // behind the desktop it'd be gone, and the taskbar and alt+tab are on top themselves
+    fn can_go_behind(window: isize) -> bool {
+        let mut name = [0u16; 64];
+        // SAFETY: the buffer's length goes with it
+        let (len, style) = unsafe { (GetClassNameW(window as HWND, name.as_mut_ptr(), name.len() as i32), GetWindowLongW(window as HWND, GWL_EXSTYLE)) };
+        let class = String::from_utf16_lossy(&name[..len.max(0) as usize]);
+        !matches!(class.as_str(), "Progman" | "WorkerW") && style as u32 & WS_EX_TOPMOST == 0
     }
 }
 

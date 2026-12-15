@@ -110,7 +110,7 @@ fn keep(rx: Receiver<bool>) {
     }
 }
 
-fn is_osu(name: &str) -> bool {
+pub fn is_osu(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["osu!", "osu!.exe", "torii", "torii.exe"].contains(&name.as_str())
 }
@@ -147,6 +147,9 @@ mod os {
     }
 }
 
+#[cfg(windows)]
+pub use os::program;
+
 // a session is known by its process's exe name
 #[cfg(windows)]
 mod os {
@@ -164,7 +167,7 @@ mod os {
         volume: ISimpleAudioVolume,
     }
 
-    fn program(pid: u32) -> Option<String> {
+    pub fn program(pid: u32) -> Option<String> {
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buf = [0u16; 1024];
