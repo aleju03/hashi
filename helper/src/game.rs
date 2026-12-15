@@ -791,13 +791,6 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
             t.map = map;
             b.broadcast();
         }
-        let clock = raw.pointer("/beatmap/time/live").and_then(Value::as_f64).filter(|_| state == "play").map(|time| Clock {
-            time,
-            read_at: raw.pointer("/beatmap/time/readAt").and_then(Value::as_i64).unwrap_or(t.last_frame_at),
-            paused: raw.pointer("/game/pauseMenu").and_then(Value::as_bool) == Some(true) || raw.pointer("/game/paused").and_then(Value::as_bool) == Some(true),
-            rate: t.map.as_ref().and_then(|m| m["rate"].as_f64()).unwrap_or(1.0),
-        });
-        send_clock(b, t, false, clock);
         t.map_cover = t.map.as_ref().and_then(|_| map_cover(&raw, client));
 
         if t.prev_state.as_deref() == Some("resultScreen") && state != "resultScreen" {
@@ -885,6 +878,17 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
                 None => t.last_play = Some(play),
             }
         }
+
+        // lazer's loading screen is a play to the reader, the song still where its preview is: no
+        // clock until the play's own time was seen at its start
+        let started = state == "play" && (t.saw_start || client != "lazer");
+        let clock = raw.pointer("/beatmap/time/live").and_then(Value::as_f64).filter(|_| started).map(|time| Clock {
+            time,
+            read_at: raw.pointer("/beatmap/time/readAt").and_then(Value::as_i64).unwrap_or(t.last_frame_at),
+            paused: raw.pointer("/game/pauseMenu").and_then(Value::as_bool) == Some(true) || raw.pointer("/game/paused").and_then(Value::as_bool) == Some(true),
+            rate: t.map.as_ref().and_then(|m| m["rate"].as_f64()).unwrap_or(1.0),
+        });
+        send_clock(b, t, false, clock);
 
         // multiplayer results aren't resultScreen: stable has its own ranking screens, and to the
         // reader lazer goes straight back to the room (or the playlist). a lazer play left for song
@@ -1235,6 +1239,12 @@ data: ")));
         assert_eq!(clocks(&mut asked).last().map(|c| c["paused"].clone()), Some(json!(true)));
         super::on_frame(&b, frame("stable", "resultScreen", 1_100.0));
         assert_eq!(clocks(&mut asked), vec![Value::Null]);
+        // lazer's loading screen, the song at its preview: nothing until the play is at its start
+        super::on_frame(&b, frame("lazer", "selectPlay", 40_000.0));
+        super::on_frame(&b, frame("lazer", "play", 40_500.0));
+        assert!(clocks(&mut asked).is_empty());
+        super::on_frame(&b, frame("lazer", "play", -1_500.0));
+        assert_eq!(clocks(&mut asked).last().map(|c| c["time"].as_f64()), Some(Some(-1_500.0)));
         std::fs::remove_dir_all(dir).ok();
     }
 
