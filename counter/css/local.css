@@ -1,0 +1,407 @@
+.settings.local .head {
+  margin-bottom: 14px;
+}
+
+.settings.local .head .group {
+  margin: 0;
+}
+
+.local > .lead {
+  margin-bottom: 4px;
+}
+
+.local-facts {
+  margin: 10px 0;
+}
+
+.local-fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: 13px;
+  color: var(--osu-f1);
+}
+
+.local-fact > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.local-fact b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.local-fact.good > b {
+  color: var(--good);
+}
+
+.local-fact.warn > b {
+  color: var(--warn);
+}
+
+.local-fact.bad > b {
+  color: var(--bad);
+}
+
+.local .link {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.local .link:hover:not(:disabled) {
+  color: #fff;
+}
+
+.local-go {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  margin: 14px 0 18px;
+}
+
+.local-go .key, .local-go .primary {
+  align-self: center;
+}
+
+.local-go .link {
+  align-self: center;
+}
+
+.local-box {
+  margin-left: auto;
+  pointer-events: none;
+}
+
+.local-again {
+  margin-top: 14px;
+}
+
+.local > .local-box {
+  display: block;
+  width: 84px;
+  margin: 26px auto 0;
+}
+
+.local-box svg {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.local-box .ground {
+  stroke: var(--osu-b3);
+}
+
+.local-box .sheet {
+  fill: var(--osu-b5);
+}
+
+.local-box .line {
+  stroke: var(--accent);
+}
+
+.local-box .side {
+  fill: var(--osu-b4);
+}
+
+.local-box .flap {
+  fill: var(--osu-b5);
+}
+
+.local-names, .local-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.local-names {
+  margin-top: 12px;
+}
+
+.local-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  margin-bottom: 6px;
+  padding-right: 12px;
+  border-radius: 10px;
+  background: var(--osu-b4);
+}
+
+.local-name .pick {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 0 10px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.local-name .pick:disabled {
+  cursor: default;
+}
+
+.local-name .check {
+  flex-shrink: 0;
+  display: grid;
+}
+
+.local-name .check svg {
+  width: 18px;
+  height: 18px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--osu-f1);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.local-name .check .tick {
+  stroke: none;
+  stroke-width: 2.2;
+}
+
+.local-name.on .check .tick {
+  stroke: var(--accent);
+}
+
+.local-name .text, .local-row .text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.local-name .title, .local-row .title {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-name .line {
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.local-name .count {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--osu-f1);
+}
+
+.local-name .local-rows {
+  flex-basis: 100%;
+  padding: 0 0 6px 42px;
+}
+
+.local-tabs .seg {
+  font-variant-numeric: tabular-nums;
+}
+
+.local-row .mark {
+  min-height: 15px;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--osu-f1);
+}
+
+.local-row.sent .mark {
+  color: var(--good);
+}
+
+.local-row.failed .mark {
+  color: var(--warn);
+}
+
+.local-row.taken .mark {
+  color: var(--bad);
+}
+
+.local-tabs {
+  margin: 6px 0 4px;
+}
+
+.local-search {
+  display: block;
+  width: 100%;
+  margin: 8px 0 4px;
+}
+
+.local-invite {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+
+.local-invite .link {
+  color: var(--accent);
+}
+
+.local-why {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 8px 0 4px;
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.local-why b {
+  color: #fff;
+}
+
+.local-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 2px;
+}
+
+.local-row + .local-row {
+  border-top: 1px solid var(--osu-b4);
+}
+
+.local-name .local-row + .local-row {
+  border-color: var(--osu-b3);
+}
+
+.local-row .facts {
+  font-size: 12px;
+}
+
+.local-row .reason {
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+.local-row.taken .reason {
+  color: var(--bad);
+}
+
+.local-row.failed .reason {
+  color: var(--warn);
+}
+
+.local-row .side {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.local-row .when {
+  font-size: 11px;
+  color: var(--osu-f1);
+}
+
+.local-bar {
+  height: 10px;
+  margin-top: 14px;
+  overflow: hidden;
+  border-radius: 6px 4px 6px 5px;
+  background: var(--osu-b3);
+  filter: url(#ink2);
+}
+
+.local-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.local-bar.paused i {
+  background: var(--osu-b1);
+}
+
+.local-left {
+  display: flex;
+  justify-content: space-between;
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--osu-f1);
+}
+
+.local-left b {
+  color: #fff;
+}
+
+.local-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  width: 100%;
+  margin: 12px 0 4px;
+  padding: 10px 12px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--osu-b4);
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.local-strip:hover {
+  background: var(--osu-b3);
+}
+
+.local-strip:hover .local-bar {
+  background: var(--osu-b1);
+}
+
+.local-strip .title {
+  font-weight: 700;
+}
+
+.local-strip .count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--osu-f1);
+}
+
+.local-strip .local-bar {
+  flex-basis: 100%;
+  height: 6px;
+  margin-top: 8px;
+}
+
+@media (min-width: 980px) {
+  .roomy .local-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    column-gap: 48px;
+    align-items: start;
+  }
+
+  .roomy .local-side {
+    position: sticky;
+    top: 20px;
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .roomy .local-main {
+    grid-column: 1;
+    grid-row: 1;
+  }
+}
