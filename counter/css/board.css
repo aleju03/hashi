@@ -218,6 +218,28 @@
 
 .standing .mods {
   display: inline-flex;
+.imported {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--osu-b3);
+}
+
+.imported svg {
+  display: block;
+  fill: none;
+  stroke: var(--osu-b3);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.imported .cloud {
+  fill: #fff;
+  stroke: none;
+}
+
   flex-shrink: 0;
   gap: 3px;
   margin-left: auto;

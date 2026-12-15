@@ -1033,6 +1033,7 @@ fn on_play_finished(b: &Arc<Bridge>, finish: PendingFinish, rs: Option<Value>) {
                 etterna: None,
             },
             phase: "waiting_replay".into(),
+            local: false,
             replay: None,
             chart: None,
             submission_id: None,

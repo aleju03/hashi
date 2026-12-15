@@ -1,0 +1,1333 @@
+// The plays osu! saved before Hashi was there to send them: found in both games' folders with their
+// maps, shown for the player to go over, then sent behind the new ones. What's being sent is kept on
+// disk: it goes on after a restart, and the results that came meanwhile are asked for then.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::task::JoinSet;
+
+use crate::auth::{self, api, Fail, Req};
+use crate::types::{Binding, Item, Play};
+use crate::{log, now_ms, osr, queue, replays, Bridge, AUTOMATED_MODS};
+
+// .NET ticks (year 1) to the FILETIME ones (1601) in a replay's file name
+const FILETIME_TICKS: i64 = 504_911_232_000_000_000;
+
+#[derive(Default)]
+pub(crate) struct Local {
+    scanning: bool,
+    // by game, while it looks
+    found: BTreeMap<String, usize>,
+    plays: HashMap<String, Saved>,
+    job: Option<Job>,
+    jobs: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Job {
+    // tells it from one sent after it
+    #[serde(skip)]
+    number: u64,
+    account: Binding,
+    plays: Vec<Saved>,
+    // (play, submission id) whose files the site has, without a result yet
+    sent: Vec<(String, String)>,
+    // the ones the site took but doesn't count, which can change once it has gone through the rest
+    #[serde(default)]
+    held: Vec<(String, String)>,
+    // (play, result, what the site said), in the order they came
+    results: Vec<(String, String, Option<String>)>,
+    // the stored files of the ones going up, once for each play that uses them
+    #[serde(skip)]
+    blobs: Vec<String>,
+    paused: bool,
+    // the rest aren't sent, the results of those that were still come
+    stopped: bool,
+    #[serde(skip)]
+    over: bool,
+    #[serde(skip)]
+    wait_until: i64,
+}
+
+impl Local {
+    pub(crate) fn sending(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.stopped && !j.over)
+    }
+
+    fn busy(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.over)
+    }
+
+    pub(crate) fn wait(&mut self, ms: i64) {
+        if let Some(j) = &mut self.job {
+            j.wait_until = now_ms() + ms;
+        }
+    }
+
+    pub(crate) fn blobs(&self) -> impl Iterator<Item = &String> {
+        self.job.iter().flat_map(|j| &j.blobs)
+    }
+}
+
+pub(crate) struct Limits {
+    check_items: usize,
+    in_flight: usize,
+    every_ms: i64,
+    // how many results to ask for at once and how often, where the site answers that
+    status: Option<(usize, i64)>,
+}
+
+// None: the site doesn't take them
+pub(crate) fn limits(caps: Option<&Value>) -> Option<Limits> {
+    let l = caps?.get("local_import").filter(|l| l.get("enabled") == Some(&Value::Bool(true)))?;
+    let n = |k: &str, usual: u64| l.get(k).and_then(Value::as_u64).filter(|n| *n > 0).unwrap_or(usual);
+    Some(Limits {
+        check_items: n("check_max_items", 200).min(1000) as usize,
+        in_flight: n("max_in_flight", 32) as usize,
+        every_ms: 60_000 / n("reservations_per_minute", 12).min(600) as i64,
+        status: l.get("status_max_items").and_then(Value::as_u64).filter(|n| *n > 0).map(|max| (max.min(1000) as usize, n("status_poll_seconds", 30).clamp(1, 600) as i64 * 1000)),
+    })
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub(crate) struct Saved {
+    // the replay's sha256
+    id: String,
+    client: String,
+    name: String,
+    at: i64,
+    md5: String,
+    replay: PathBuf,
+    chart: Option<PathBuf>,
+    artist: String,
+    title: String,
+    version: String,
+    keys: Option<usize>,
+    mods: String,
+    rate: Option<f64>,
+    accuracy: Option<f64>,
+    online_id: Option<i64>,
+    #[serde(skip)]
+    missing: Option<&'static str>,
+    // what the site had against it, once refused
+    #[serde(skip)]
+    refused: Option<String>,
+}
+
+impl Saved {
+    fn public(&self) -> Value {
+        json!({
+            "id": self.id, "client": self.client, "name": self.name, "at": self.at,
+            "title": self.title, "artist": self.artist, "version": self.version, "keys": self.keys,
+            "mods": self.mods, "rate": self.rate, "accuracy": self.accuracy, "missing": self.missing, "refused": self.refused,
+        })
+    }
+}
+
+// who autoplay plays as
+const AUTOPLAY_NAMES: [&str; 2] = ["osu!topus", "osu!"];
+
+// None for anything that isn't a finished mania play by a person
+fn read_replay(file: &Path) -> Option<Saved> {
+    let bytes = crate::read_capped_sync(file, crate::MAX_REPLAY_BYTES).ok()?;
+    let header = osr::parse_osr(&bytes).ok().filter(|h| h.mode == 3 && h.complete && h.mods & AUTOMATED_MODS == 0)?;
+    let name = header.player_name.unwrap_or_default();
+    if AUTOPLAY_NAMES.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        return None;
+    }
+    let replay = osr::parse_summary(&bytes).ok()?;
+    let lazer = replay.lazer_file;
+    let (mods, rate) = crate::analysis::replay_mods(&replay, lazer);
+    Some(Saved {
+        // lazer names its files by this, but not every one still matches its name
+        id: replays::sha256_hex(&bytes),
+        client: if lazer { "lazer" } else { "stable" }.into(),
+        name,
+        at: header.played_at,
+        md5: header.beatmap_md5?.to_lowercase(),
+        replay: file.into(),
+        mods,
+        rate,
+        accuracy: replays::replay_accuracy(&replay, lazer),
+        online_id: replay.online_id,
+        ..Default::default()
+    })
+}
+
+// the mania plays in scores.db with no replay in Data/r. The file repeats a replay's header for each
+fn without_replay(db: &[u8], replays: &HashSet<String>) -> Option<Vec<Saved>> {
+    let mut r = osr::Reader { buf: db, o: 0 };
+    r.i32().ok()?;
+    let mut out = vec![];
+    for _ in 0..r.i32().ok()? {
+        r.string().ok()?;
+        for _ in 0..r.i32().ok()? {
+            let mode = r.u8().ok()?;
+            r.i32().ok()?;
+            let md5 = r.string().ok()?.unwrap_or_default().to_lowercase();
+            let name = r.string().ok()?.unwrap_or_default();
+            r.string().ok()?;
+            let mut counts = [0; 6];
+            for c in &mut counts {
+                *c = u32::from(r.u16().ok()?);
+            }
+            r.take(4 + 2 + 1).ok()?;
+            let mods = i64::from(r.i32().ok()?);
+            r.string().ok()?;
+            let ticks = r.i64().ok()?;
+            r.take(4 + 8).ok()?;
+            // target practice's accuracy
+            if mods & (1 << 23) != 0 {
+                r.take(8).ok()?;
+            }
+            let file = format!("{md5}-{}", ticks.checked_sub(FILETIME_TICKS)?);
+            if mode != 3 || mods & AUTOMATED_MODS != 0 || replays.contains(&file) {
+                continue;
+            }
+            let replay = osr::Replay { mode, lazer_file: false, mods, counts, rows: vec![], lazer: None, online_id: None };
+            out.push(Saved {
+                id: file,
+                client: "stable".into(),
+                name,
+                at: ticks / 10_000 - 62_135_596_800_000,
+                md5,
+                mods: crate::analysis::replay_mods(&replay, false).0,
+                accuracy: replays::replay_accuracy(&replay, false),
+                missing: Some("replay"),
+                ..Default::default()
+            });
+        }
+    }
+    Some(out)
+}
+
+fn read_stable(dir: &Path, each: &mut dyn FnMut(Saved)) {
+    let mut names = HashSet::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let file = e.file_name().to_string_lossy().to_lowercase();
+        let Some(stem) = file.strip_suffix(".osr") else { continue };
+        names.insert(stem.to_string());
+        if let Some(play) = read_replay(&e.path()) {
+            each(play);
+        }
+    }
+    let db = dir.ancestors().nth(2).map(|game| game.join("scores.db")).and_then(|f| crate::read_capped_sync(&f, 512 << 20).ok());
+    match db.map(|db| without_replay(&db, &names)) {
+        Some(Some(plays)) => plays.into_iter().for_each(each),
+        Some(None) => log!("local plays: couldn't read scores.db, the plays without a replay aren't listed"),
+        None => {}
+    }
+}
+
+fn read_lazer(files: &Path, each: &mut dyn FnMut(Saved)) -> Result<(), String> {
+    let db = files.parent().ok_or("no lazer folder")?.join("client.realm");
+    let realm = std::fs::read(&db).ok().and_then(crate::realm::Realm::open);
+    let scores = realm.as_ref().and_then(crate::realm::scores).ok_or("couldn't read lazer's scores")?;
+    let path = |hash: &str| Some(files.join(hash.get(..1)?).join(hash.get(..2)?).join(hash));
+    for (replay, chart) in scores {
+        let Some(mut play) = path(&replay).and_then(|f| read_replay(&f)) else { continue };
+        play.chart = path(&chart).filter(|f| f.is_file());
+        each(play);
+    }
+    Ok(())
+}
+
+struct Chart {
+    mania: bool,
+    artist: String,
+    title: String,
+    version: String,
+    keys: usize,
+}
+
+// stable's own list of its maps has their md5s, so none of the files in Songs have to be read. None
+// for one that can't be read through, like those from before 2019-11-06
+fn listed_charts(db: &[u8], songs: &Path, wanted: &HashSet<String>) -> Option<HashMap<String, (PathBuf, Chart)>> {
+    let mut r = osr::Reader { buf: db, o: 0 };
+    if r.i32().ok()? < 20_191_106 {
+        return None;
+    }
+    r.take(4 + 1 + 8).ok()?;
+    r.raw_string().ok()?;
+    let text = |s: Option<&[u8]>| String::from_utf8_lossy(s.unwrap_or_default()).into_owned();
+    let mut out = HashMap::new();
+    for _ in 0..r.i32().ok()? {
+        let mut names = [None; 9];
+        for n in &mut names {
+            *n = r.raw_string().ok()?;
+        }
+        let [artist, _, title, _, _, version, _, md5, file] = names;
+        // status, note counts, when it was changed, AR
+        r.take(1 + 6 + 8 + 4).ok()?;
+        let cs = f32::from_le_bytes(r.take(4).ok()?.try_into().ok()?);
+        r.take(4 + 4 + 8).ok()?;
+        // star ratings by mods, for each mode
+        for _ in 0..4 {
+            for _ in 0..r.i32().ok()? {
+                r.take(1 + 4).ok()?;
+                let bytes = match r.u8().ok()? {
+                    0x0c => 4,
+                    0x0d => 8,
+                    _ => return None,
+                };
+                r.take(bytes).ok()?;
+            }
+        }
+        r.take(12).ok()?;
+        let points = usize::try_from(r.i32().ok()?).ok()?;
+        r.take(points.checked_mul(17)?).ok()?;
+        // ids, grades, offset, stack leniency
+        r.take(12 + 4 + 2 + 4).ok()?;
+        let mode = r.u8().ok()?;
+        r.raw_string().ok()?;
+        r.raw_string().ok()?;
+        r.take(2).ok()?;
+        r.raw_string().ok()?;
+        r.take(1 + 8 + 1).ok()?;
+        let folder = r.raw_string().ok()?;
+        r.take(8 + 5 + 4 + 1).ok()?;
+        let Some(md5) = md5.and_then(|m| std::str::from_utf8(m).ok()).filter(|m| wanted.contains(*m)) else { continue };
+        let path = songs.join(text(folder).replace('\\', "/")).join(text(file));
+        if path.is_file() {
+            let keys = crate::beatmap::key_count(f64::from(cs));
+            out.insert(md5.to_string(), (path, Chart { mania: mode == 3, artist: text(artist), title: text(title), version: text(version), keys }));
+        }
+    }
+    Some(out)
+}
+
+fn read_chart(file: &Path, md5: &str) -> Option<Chart> {
+    let bytes = crate::read_capped_sync(file, crate::MAX_CHART_BYTES).ok().filter(|b| replays::md5_hex(b) == md5)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let field = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim().to_string();
+    Some(Chart {
+        mania: crate::beatmap::made_for_mania(&text),
+        artist: field("Artist"),
+        title: field("Title"),
+        version: field("Version"),
+        keys: crate::beatmap::key_count(crate::beatmap::parse_float(&field("CircleSize"))),
+    })
+}
+
+fn add_charts(plays: &mut [Saved], listed: HashMap<String, (PathBuf, Chart)>, songs: &HashMap<String, PathBuf>) {
+    let mut read: HashMap<String, Option<(PathBuf, Chart)>> = listed.into_iter().map(|(md5, c)| (md5, Some(c))).collect();
+    for play in plays.iter_mut() {
+        let own = play.chart.take();
+        let chart = read.entry(play.md5.clone()).or_insert_with(|| {
+            own.iter().chain(songs.get(&play.md5)).find_map(|f| Some((f.clone(), read_chart(f, &play.md5)?)))
+        });
+        let Some((file, c)) = chart else {
+            play.missing = play.missing.or(Some("map"));
+            continue;
+        };
+        play.chart = Some(file.clone());
+        (play.artist, play.title, play.version, play.keys) = (c.artist.clone(), c.title.clone(), c.version.clone(), Some(c.keys));
+        // the site refuses converts
+        if !c.mania {
+            play.missing = Some("convert");
+        }
+    }
+}
+
+// a window closed while it looks takes the request down with it, at any point
+struct Scanning<'a>(&'a Arc<Bridge>);
+
+impl Drop for Scanning<'_> {
+    fn drop(&mut self) {
+        self.0.st().local.scanning = false;
+    }
+}
+
+pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
+    let _scanning = loop {
+        {
+            let mut s = b.st();
+            if s.local.busy() {
+                return Err("they're being sent".into());
+            }
+            if !s.local.scanning {
+                s.local.scanning = true;
+                s.local.found.clear();
+                break Scanning(b);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let plays = match find(b).await {
+        Ok(mut plays) => ask_site(b, &mut plays).await.map(|()| plays),
+        Err(e) => Err(e),
+    };
+    let plays = plays?;
+    let list: Vec<Value> = plays.iter().map(Saved::public).collect();
+    let mut s = b.st();
+    s.local.plays = plays.into_iter().map(|p| (p.id.clone(), p)).collect();
+    Ok(json!({ "plays": list, "found": s.local.found }))
+}
+
+// which ones the site has, or had until the player deleted them, and the maps it has that aren't here
+async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
+    let said = |f: Fail| f.message().to_string();
+    let caps = auth::caps(b).await.map_err(said)?;
+    let limits = limits(Some(&caps)).ok_or("the site doesn't take them")?;
+    let mut open: Vec<&mut Saved> = plays.iter_mut().filter(|p| matches!(p.missing, None | Some("map"))).collect();
+    for batch in open.chunks_mut(limits.check_items) {
+        let asked: Vec<Value> = batch
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut q = json!({ "id": i.to_string(), "replay_sha256": p.id, "chart_md5": p.md5, "played_at": crate::iso_from_ms(p.at) });
+                if let Some(id) = p.online_id {
+                    q["online_score_id"] = id.to_string().into();
+                }
+                q
+            })
+            .collect();
+        let req = || Req::json(reqwest::Method::POST, &json!({ "plays": asked }));
+        let mut tries = 0;
+        let answer = loop {
+            tries += 1;
+            let res = match api(b, "/local-imports/check", req()).await {
+                Ok(res) => res,
+                Err(Fail::Other(m)) if tries < 4 => {
+                    log!("local plays: {m}, asking again");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                Err(e) => return Err(said(e)),
+            };
+            if res.ok() {
+                break res.json();
+            }
+            if tries >= 4 || (res.status != 429 && res.status < 500) {
+                return Err(format!("the check answered {}", res.status));
+            }
+            let wait = res.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5);
+            tokio::time::sleep(Duration::from_secs(wait.clamp(1, 60))).await;
+        };
+        for a in answer.get("plays").and_then(Value::as_array).into_iter().flatten() {
+            let at = a.get("id").and_then(Value::as_str).and_then(|i| i.parse::<usize>().ok());
+            let Some(p) = at.and_then(|i| batch.get_mut(i)) else { continue };
+            match a.get("status").and_then(Value::as_str) {
+                Some("tracked") => p.missing = Some("tracked"),
+                Some("deleted") => p.missing = Some("deleted"),
+                Some("rejected") => {
+                    p.missing = Some("refused");
+                    p.refused = a.pointer("/error/message").and_then(Value::as_str).map(String::from);
+                }
+                _ if p.missing == Some("map") && a.get("chart_known") == Some(&Value::Bool(true)) => p.missing = None,
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn find(b: &Arc<Bridge>) -> Result<Vec<Saved>, String> {
+    let (replay_dir, lazer_files) = (b.replay_dir(), b.st().reader.lazer_files_dir.clone());
+    let started = std::time::Instant::now();
+    let b2 = b.clone();
+    let mut plays = tokio::task::spawn_blocking(move || {
+        let mut plays: Vec<Saved> = vec![];
+        let mut seen = HashSet::new();
+        // lazer keeps the replays it took over from stable as they were
+        let mut each = |p: Saved| {
+            if seen.insert(p.id.clone()) {
+                *b2.st().local.found.entry(p.client.clone()).or_default() += 1;
+                plays.push(p);
+            }
+        };
+        if replay_dir.is_dir() {
+            b2.st().local.found.insert("stable".into(), 0);
+            read_stable(&replay_dir, &mut each);
+        }
+        if lazer_files.is_dir() {
+            b2.st().local.found.entry("lazer".into()).or_default();
+            read_lazer(&lazer_files, &mut each)?;
+        }
+        Ok::<_, String>(plays)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut wanted: HashSet<String> = plays.iter().filter(|p| p.chart.is_none()).map(|p| p.md5.clone()).collect();
+    let (db, songs) = (b.replay_dir().ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
+    let (listed, wanted, since) = tokio::task::spawn_blocking(move || {
+        let saved = db.as_ref().filter(|_| !wanted.is_empty()).and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
+        let listed = saved.and(db).and_then(|f| crate::read_capped_sync(&f, 1 << 30).ok()).and_then(|db| listed_charts(&db, &songs, &wanted));
+        let since = saved.filter(|_| listed.is_some());
+        let listed = listed.unwrap_or_default();
+        wanted.retain(|md5| !listed.contains_key(md5));
+        (listed, wanted, since)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    // osu! writes its list when it closes, the maps added since are only in Songs
+    let songs = replays::find_charts(b, wanted, since).await;
+    let plays = tokio::task::spawn_blocking(move || {
+        add_charts(&mut plays, listed, &songs);
+        plays
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    log!(
+        "local plays: {} found in {:.1}s, {} without their map, {} without a replay",
+        plays.len(),
+        started.elapsed().as_secs_f64(),
+        plays.iter().filter(|p| p.missing == Some("map")).count(),
+        plays.iter().filter(|p| p.missing == Some("replay")).count()
+    );
+    Ok(plays)
+}
+
+pub(crate) fn status(b: &Arc<Bridge>, since: usize, plays: bool) -> Value {
+    let s = b.st();
+    let job = s.local.job.as_ref().map(|j| {
+        json!({
+            "total": j.plays.len(),
+            // the site has the files of these, it's done with the ones that have a result
+            "uploaded": j.sent.len() + j.held.len() + j.results.len(),
+            "results": j.results.get(since..).unwrap_or_default(),
+            "paused": j.paused,
+            "stopped": j.stopped,
+            "over": j.over,
+            "plays": plays.then(|| j.plays.iter().map(Saved::public).collect::<Vec<_>>()),
+        })
+    });
+    json!({ "scanning": s.local.scanning, "found": s.local.found, "job": job })
+}
+
+const FILE: &str = "local-plays.json";
+
+pub(crate) async fn save(b: &Arc<Bridge>) {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let file = b.env.data_dir.join(FILE);
+    let job = b.st().local.job.as_ref().and_then(|j| serde_json::to_value(j).ok());
+    match job {
+        Some(job) => {
+            if let Err(e) = crate::write_json_file(&file, &job).await {
+                log!("local plays: save failed: {e}");
+            }
+        }
+        None => {
+            let _ = tokio::fs::remove_file(&file).await;
+        }
+    }
+}
+
+// only plays the last scan found and had nothing against
+pub(crate) fn send(b: &Arc<Bridge>, ids: Vec<String>) -> bool {
+    let mut s = b.st();
+    if s.local.busy() || s.local.scanning || limits(s.caps.as_ref()).is_none() {
+        return false;
+    }
+    let Some(account) = binding(&s) else { return false };
+    let mut seen = HashSet::new();
+    let plays: Vec<Saved> =
+        ids.iter().filter(|id| seen.insert(*id)).filter_map(|id| s.local.plays.get(id)).filter(|p| p.missing.is_none()).cloned().collect();
+    if plays.is_empty() {
+        return false;
+    }
+    log!("local plays: sending {}", plays.len());
+    let job = Job { number: 0, account, plays, sent: vec![], held: vec![], results: vec![], blobs: vec![], paused: false, stopped: false, over: false, wait_until: 0 };
+    start(b, &mut s.local, job);
+    true
+}
+
+fn start(b: &Arc<Bridge>, local: &mut Local, mut job: Job) {
+    local.jobs += 1;
+    let number = local.jobs;
+    job.number = number;
+    local.job = Some(job);
+    let b = b.clone();
+    b.clone().spawn(async move { run(&b, number).await });
+}
+
+// goes on with what was being sent when it closed
+pub(crate) async fn resume(b: &Arc<Bridge>) {
+    let Some(saved) = crate::read_json_file(&b.env.data_dir.join(FILE)).await else { return };
+    let job: Job = match serde_json::from_value(saved) {
+        Ok(job) => job,
+        Err(e) => return log!("local plays: can't read what was being sent ({e})"),
+    };
+    log!("local plays: going on, {} of {} sent, {} with a result", job.sent.len() + job.held.len() + job.results.len(), job.plays.len(), job.results.len());
+    start(b, &mut b.st().local, job);
+}
+
+pub(crate) fn steer(b: &Arc<Bridge>, what: &str) -> bool {
+    {
+        let mut s = b.st();
+        // its end was shown
+        if what == "seen" {
+            s.local.job.take_if(|j| j.over);
+        } else {
+            let Some(j) = s.local.job.as_mut().filter(|j| !j.over) else { return false };
+            match what {
+                "pause" => j.paused = true,
+                "resume" => j.paused = false,
+                "stop" => j.stopped = true,
+                _ => return false,
+            }
+            log!("local plays: {what}");
+        }
+    }
+    let b2 = b.clone();
+    b.spawn(async move { save(&b2).await });
+    true
+}
+
+fn binding(s: &crate::State) -> Option<Binding> {
+    let c = s.config.connection.as_ref()?;
+    Some(Binding { issuer: c.issuer.clone(), environment: c.environment.clone(), user_id: c.user_id.clone(), installation_id: c.installation_id.clone() })
+}
+
+enum Turn {
+    Gone,
+    Wait,
+    // only for the results of those already there
+    Ask,
+    Send,
+}
+
+fn turn(b: &Arc<Bridge>, number: u64) -> Turn {
+    let s = b.st();
+    let Some(j) = s.local.job.as_ref().filter(|j| j.number == number) else { return Turn::Gone };
+    let Some(now) = binding(&s) else { return Turn::Wait };
+    // connected as someone else, these aren't theirs
+    if now.user_id != j.account.user_id || now.environment != j.account.environment || now.issuer != j.account.issuer {
+        return Turn::Gone;
+    }
+    let now = now_ms();
+    if s.connection.status != "connected" || now < j.wait_until || limits(s.caps.as_ref()).is_none() {
+        return Turn::Wait;
+    }
+    // the plays finished just now go first
+    let new = !s.sends_no_plays() && s.queue.items.iter().any(|i| i.phase == "send" && !i.on_hold && i.next_attempt_at <= now);
+    if j.paused || j.stopped || new {
+        Turn::Ask
+    } else {
+        Turn::Send
+    }
+}
+
+// taken before the file is written, so another play letting go of the same map leaves it there
+fn take_blob(b: &Arc<Bridge>, mine: &mut Vec<String>, bytes: &[u8]) {
+    let sha = replays::sha256_hex(bytes);
+    if let Some(j) = &mut b.st().local.job {
+        j.blobs.push(sha.clone());
+    }
+    mine.push(sha);
+}
+
+// removes the copies nothing else needs. the lock stays held for it, see take_blob
+fn drop_blobs(b: &Arc<Bridge>, mine: Vec<String>) {
+    let mut s = b.st();
+    for sha in mine {
+        let Some(j) = &mut s.local.job else { return };
+        if let Some(at) = j.blobs.iter().position(|x| *x == sha) {
+            j.blobs.swap_remove(at);
+        }
+        let used = j.blobs.contains(&sha) || s.queue.items.iter().flat_map(|i| [&i.replay, &i.chart]).flatten().any(|x| x.sha256 == sha);
+        if !used {
+            let _ = std::fs::remove_file(b.env.blob_dir.join(sha));
+        }
+    }
+}
+
+async fn prepare(b: &Arc<Bridge>, p: &Saved, item: &mut Item, mine: &mut Vec<String>) -> Result<(), String> {
+    let bytes = crate::read_capped(&p.replay, crate::MAX_REPLAY_BYTES).await.map_err(|e| e.to_string())?;
+    if replays::sha256_hex(&bytes) != p.id {
+        return Err("The replay changed since it was found.".into());
+    }
+    take_blob(b, mine, &bytes);
+    let mut replay = replays::keep_blob(b, &bytes).await?;
+    replay.played_at = Some(crate::iso_from_ms(p.at));
+    item.replay = Some(replay);
+    if let Some(file) = &p.chart {
+        let bytes = crate::read_capped(file, crate::MAX_CHART_BYTES).await.map_err(|e| e.to_string())?;
+        if replays::md5_hex(&bytes) != p.md5 {
+            return Err("The map changed since it was found.".into());
+        }
+        take_blob(b, mine, &bytes);
+        let mut chart = replays::keep_blob(b, &bytes).await?;
+        chart.md5 = Some(p.md5.clone());
+        item.chart = Some(chart);
+    }
+    Ok(())
+}
+
+fn item_of(b: &Arc<Bridge>, p: &Saved) -> Item {
+    Item {
+        // the site knows a play it was already sent by this
+        id: format!("local:{}", p.id),
+        session_id: b.session_id.clone(),
+        captured_at: crate::iso_from_ms(p.at),
+        detected_at_ms: p.at,
+        binding: None,
+        play: Play {
+            client: Some(p.client.clone()),
+            beatmap_md5: p.md5.clone(),
+            artist: p.artist.clone().into(),
+            title: p.title.clone().into(),
+            version: p.version.clone().into(),
+            mods: p.mods.clone(),
+            rate: p.rate,
+            ..Default::default()
+        },
+        phase: "send".into(),
+        local: true,
+        replay: None,
+        chart: None,
+        submission_id: None,
+        receipt: None,
+        chart_sent: false,
+        error: None,
+        attempts: 0,
+        next_attempt_at: 0,
+        chart_needed: None,
+        poll_delay: None,
+        held_from: None,
+        on_hold: false,
+        practice: false,
+        kept: false,
+        live: None,
+    }
+}
+
+type End = (&'static str, Option<String>);
+
+// None while it's still on its way
+fn result(item: &Item) -> Option<End> {
+    if ["send", "poll"].contains(&item.phase.as_str()) {
+        return None;
+    }
+    let field = |k: &str| item.receipt.as_ref().filter(|_| item.phase == "done").and_then(|r| r.get(k)).and_then(Value::as_str);
+    let (code, message) = item.error.as_ref().map_or(("", None), |e| (e.code.as_str(), e.message.clone()));
+    Some(end(field("state"), field("review"), code, message))
+}
+
+fn end(state: Option<&str>, review: Option<&str>, code: &str, message: Option<String>) -> End {
+    match code {
+        // hidden on the site until someone there has looked at it
+        _ if state == Some("accepted") && review == Some("held") => ("review", None),
+        _ if state == Some("accepted") => ("sent", None),
+        "duplicate_play" => ("already", None),
+        "replay_on_another_account" => ("taken", None),
+        _ => ("failed", message),
+    }
+}
+
+const UPLOADS: usize = 4;
+const GIVE_UP_TRIES: u32 = 40;
+const TROUBLE_WAIT_MS: i64 = 30_000;
+const SAVE_EVERY_MS: i64 = 5000;
+const ASK_EVERY_MS: i64 = if cfg!(test) { 20 } else { 1000 };
+// the site goes through them in order: past a few without a result, none after them has one either
+const ASK_PAST: usize = 3;
+const ASK_AGAIN_MS: i64 = if cfg!(test) { 100 } else { 10_000 };
+
+async fn take_step(b: &Arc<Bridge>, item: &mut Item) {
+    match queue::step(b, item).await {
+        Ok(()) => {}
+        Err(Fail::Conn(status, message)) => auth::set_connection(b, status, Some(message)),
+        Err(Fail::Other(message)) if item.attempts < GIVE_UP_TRIES => {
+            let offline = message.starts_with("Network error");
+            queue::retry_later(item, &message, Some(TROUBLE_WAIT_MS));
+            // being offline for long isn't the play's fault
+            item.attempts -= u32::from(offline);
+            b.st().local.wait(TROUBLE_WAIT_MS);
+        }
+        Err(Fail::Other(message)) => {
+            item.phase = "failed".into();
+            item.error = crate::types::ItemError::new("gave_up", message);
+        }
+    }
+}
+
+// asks about several at once: what's over with its result, and the ones to send again
+async fn ask_all(b: &Arc<Bridge>, sent: &[(String, String)]) -> Option<(Vec<(String, End)>, Vec<String>)> {
+    let ids: Vec<&String> = sent.iter().map(|(_, submission)| submission).collect();
+    let res = match api(b, "/local-imports/status", Req::json(reqwest::Method::POST, &json!({ "submission_ids": ids }))).await {
+        Ok(res) => res,
+        Err(Fail::Conn(status, message)) => {
+            auth::set_connection(b, status, Some(message));
+            return None;
+        }
+        Err(Fail::Other(message)) => {
+            log!("local plays: {message}, asking for the results later");
+            return None;
+        }
+    };
+    if !res.ok() {
+        log!("local plays: asking for the results answered {}", res.status);
+        if let Some(wait) = res.header("retry-after").and_then(|v| v.trim().parse::<i64>().ok()) {
+            b.st().local.wait(wait.clamp(1, 3600) * 1000);
+        }
+        return None;
+    }
+    let (mut over, mut again) = (vec![], vec![]);
+    for r in res.json().get("submissions").and_then(Value::as_array).into_iter().flatten() {
+        let text = |at: &str| r.pointer(at).and_then(Value::as_str);
+        let Some((id, _)) = sent.iter().find(|(_, submission)| Some(submission.as_str()) == text("/submission_id")) else { continue };
+        match text("/state") {
+            Some("awaiting_assets") => again.push(id.clone()),
+            state @ Some("accepted" | "rejected" | "expired" | "deleted" | "gone") => {
+                over.push((id.clone(), end(state, text("/review"), text("/error/code").unwrap_or(""), text("/error/message").map(String::from))));
+            }
+            _ => {}
+        }
+    }
+    Some((over, again))
+}
+
+// the site lost its files
+fn send_again(b: &Arc<Bridge>, left: &mut VecDeque<String>, id: String) {
+    if let Some(j) = &mut b.st().local.job {
+        j.sent.retain(|(x, _)| *x != id);
+    }
+    left.push_front(id);
+}
+
+enum Uploaded {
+    Sent(String),
+    Over(End),
+    Gone,
+}
+
+async fn upload(b: &Arc<Bridge>, number: u64, p: &Saved) -> Uploaded {
+    let mut mine = vec![];
+    let mut item = item_of(b, p);
+    let end = match prepare(b, p, &mut item, &mut mine).await {
+        Ok(()) => loop {
+            match turn(b, number) {
+                Turn::Gone => break Uploaded::Gone,
+                Turn::Send if item.next_attempt_at <= now_ms() => {}
+                _ => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+            }
+            take_step(b, &mut item).await;
+            if item.phase == "poll" {
+                break Uploaded::Sent(item.submission_id.clone().unwrap_or_default());
+            }
+            if let Some(end) = result(&item) {
+                break Uploaded::Over(end);
+            }
+        },
+        Err(e) => {
+            log!("{}: {e}", p.title);
+            Uploaded::Over(("failed", Some(e)))
+        }
+    };
+    drop_blobs(b, mine);
+    end
+}
+
+fn hold(b: &Arc<Bridge>, id: &str) {
+    if let Some(j) = &mut b.st().local.job {
+        if let Some(at) = j.sent.iter().position(|(x, _)| x == id) {
+            let play = j.sent.remove(at);
+            j.held.push(play);
+        }
+    }
+}
+
+fn finish(b: &Arc<Bridge>, number: u64, p: &Saved, (result, message): End) {
+    let mut s = b.st();
+    if result == "sent" {
+        s.boards.forget(&p.md5);
+    }
+    if let Some(j) = s.local.job.as_mut().filter(|j| j.number == number) {
+        j.sent.retain(|(id, _)| *id != p.id);
+        j.held.retain(|(id, _)| *id != p.id);
+        j.results.push((p.id.clone(), result.into(), message));
+    }
+}
+
+async fn run(b: &Arc<Bridge>, number: u64) {
+    let (plays, mut left): (HashMap<String, Saved>, VecDeque<String>) = {
+        let s = b.st();
+        let Some(j) = s.local.job.as_ref().filter(|j| j.number == number) else { return };
+        let gone: HashSet<&String> = j.sent.iter().chain(&j.held).map(|(id, _)| id).chain(j.results.iter().map(|(id, ..)| id)).collect();
+        (j.plays.iter().map(|p| (p.id.clone(), p.clone())).collect(), j.plays.iter().map(|p| p.id.clone()).filter(|id| !gone.contains(id)).collect())
+    };
+    let mut uploads: JoinSet<(String, Uploaded)> = JoinSet::new();
+    let (mut next_start, mut next_ask, mut ask_at) = (0, 0, 0);
+    let mut ask_held = None;
+    let (mut saved, mut saved_at) = (None, 0);
+    loop {
+        let turn = turn(b, number);
+        if matches!(turn, Turn::Gone) {
+            break;
+        }
+        let (limits, waiting, held, stopped, done) = {
+            let s = b.st();
+            let Some(j) = &s.local.job else { break };
+            (limits(s.caps.as_ref()), j.sent.len(), j.held.len(), j.stopped, j.results.len())
+        };
+        let now = now_ms();
+        if saved != Some((waiting, held, done)) && now - saved_at >= SAVE_EVERY_MS {
+            (saved, saved_at) = (Some((waiting, held, done)), now);
+            save(b).await;
+        }
+        if stopped && !(left.is_empty() && uploads.is_empty()) {
+            left.clear();
+            uploads.shutdown().await;
+            let blobs = b.st().local.job.as_ref().map(|j| j.blobs.clone()).unwrap_or_default();
+            drop_blobs(b, blobs);
+        }
+        if left.is_empty() && uploads.is_empty() && waiting == 0 {
+            if held == 0 {
+                break;
+            }
+            let status = limits.as_ref().and_then(|l| l.status);
+            let at = *ask_held.get_or_insert(now + status.map_or(0, |(_, every)| every));
+            if now >= at && !matches!(turn, Turn::Wait) {
+                let mut ids = b.st().local.job.as_ref().map(|j| j.held.clone()).unwrap_or_default();
+                let mut over = vec![];
+                if let Some((max, every)) = status {
+                    ids.truncate(max);
+                    let Some((ends, _)) = ask_all(b, &ids).await else {
+                        ask_held = Some(now_ms() + every);
+                        continue;
+                    };
+                    over = ends;
+                }
+                for (id, _) in ids {
+                    let end = over.iter().position(|(x, _)| *x == id).map_or(("review", None), |at| over.swap_remove(at).1);
+                    if let Some(p) = plays.get(&id) {
+                        finish(b, number, p, end);
+                    }
+                }
+                continue;
+            }
+        }
+        if let (Turn::Send, Some(l)) = (&turn, &limits) {
+            if now >= next_start && uploads.len() < UPLOADS && uploads.len() + waiting < l.in_flight {
+                if let Some(id) = left.pop_front() {
+                    next_start = now + l.every_ms;
+                    let (b2, p) = (b.clone(), plays[&id].clone());
+                    uploads.spawn(async move { (id, upload(&b2, number, &p).await) });
+                    continue;
+                }
+            }
+        }
+        if !matches!(turn, Turn::Wait) && waiting > 0 && now >= next_ask {
+            if let Some((max, every)) = limits.as_ref().and_then(|l| l.status) {
+                next_ask = now + every;
+                let oldest: Vec<(String, String)> = b.st().local.job.iter().flat_map(|j| &j.sent).take(max).cloned().collect();
+                let Some((over, again)) = ask_all(b, &oldest).await else { continue };
+                for (id, end) in over {
+                    if end.0 == "review" {
+                        hold(b, &id);
+                    } else if let Some(p) = plays.get(&id) {
+                        finish(b, number, p, end);
+                    }
+                }
+                for id in again {
+                    send_again(b, &mut left, id);
+                }
+                continue;
+            }
+            next_ask = now + ASK_EVERY_MS;
+            if ask_at >= waiting.min(ASK_PAST) {
+                (ask_at, next_ask) = (0, now + ASK_AGAIN_MS);
+                continue;
+            }
+            let Some((id, submission)) = b.st().local.job.as_ref().and_then(|j| j.sent.get(ask_at).cloned()) else { continue };
+            let Some(p) = plays.get(&id) else { break };
+            let mut item = item_of(b, p);
+            item.phase = "poll".into();
+            item.submission_id = Some(submission);
+            take_step(b, &mut item).await;
+            if let Some(end) = result(&item) {
+                finish(b, number, p, end);
+            } else if item.phase == "send" {
+                send_again(b, &mut left, id);
+            } else {
+                ask_at += 1;
+            }
+            continue;
+        }
+        tokio::select! {
+            Some(up) = uploads.join_next(), if !uploads.is_empty() => match up {
+                Ok((id, Uploaded::Sent(submission))) => {
+                    if let Some(j) = b.st().local.job.as_mut().filter(|j| j.number == number) {
+                        j.sent.push((id, submission));
+                    }
+                }
+                Ok((id, Uploaded::Over(end))) => finish(b, number, &plays[&id], end),
+                Ok((_, Uploaded::Gone)) => {}
+                Err(e) => log!("local plays: an upload stopped ({e})"),
+            },
+            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+    }
+    {
+        let mut s = b.st();
+        let gone = matches!(s.local.job.as_ref(), Some(j) if j.number == number && !(left.is_empty() && uploads.is_empty() && j.sent.is_empty() && j.held.is_empty()));
+        if gone {
+            log!("local plays: connected to another account, the rest aren't sent");
+            s.local.job = None;
+        } else if let Some(j) = s.local.job.as_mut().filter(|j| j.number == number) {
+            j.over = true;
+            log!("local plays: {} of {} went through", j.results.len(), j.plays.len());
+        }
+    }
+    save(b).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(out: &mut Vec<u8>, s: &str) {
+        out.push(0x0b);
+        out.push(s.len() as u8);
+        out.extend(s.as_bytes());
+    }
+
+    // a replay's header, which scores.db repeats for each play
+    fn header(md5: &str, name: &str, at_ms: i64) -> Vec<u8> {
+        let mut out = vec![3];
+        out.extend(20_250_101i32.to_le_bytes());
+        text(&mut out, md5);
+        text(&mut out, name);
+        text(&mut out, "");
+        for n in [10u16, 0, 0, 90, 0, 0] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(900_000i32.to_le_bytes());
+        out.extend([100, 0, 0]);
+        out.extend(0i32.to_le_bytes());
+        text(&mut out, "");
+        out.extend(((at_ms + 62_135_596_800_000) * 10_000).to_le_bytes());
+        out
+    }
+
+    fn file_name(md5: &str, at_ms: i64) -> String {
+        format!("{md5}-{}.osr", (at_ms + 11_644_473_600_000) * 10_000)
+    }
+
+    #[test]
+    fn maps_from_osus_own_list() {
+        let root = std::env::temp_dir().join(format!("hashi-list-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("sub/1 A - B")).unwrap();
+        std::fs::write(root.join("sub/1 A - B/b.osu"), "").unwrap();
+        let mut db = 20_250_107i32.to_le_bytes().to_vec();
+        db.extend([0; 4 + 1 + 8]);
+        text(&mut db, "me");
+        db.extend(3i32.to_le_bytes());
+        // the last one's file is gone
+        for (md5, mode, file) in [("aa", 0u8, "b.osu"), ("bb", 3, "b.osu"), ("cc", 3, "c.osu")] {
+            for s in ["A", "", "B", "", "C", "Hard", "a.mp3", md5, file] {
+                text(&mut db, s);
+            }
+            db.extend([0; 1 + 6 + 8 + 4]);
+            db.extend(7f32.to_le_bytes());
+            db.extend([0; 4 + 4 + 8]);
+            // one star rating as a float, one as a double, as older versions wrote them
+            db.extend([1, 0, 0, 0, 8, 0, 0, 0, 0, 0x0c, 0, 0, 0, 0]);
+            db.extend([1, 0, 0, 0, 8, 0, 0, 0, 0, 0x0d, 0, 0, 0, 0, 0, 0, 0, 0]);
+            db.extend([0; 8 + 12]);
+            db.extend(2i32.to_le_bytes());
+            db.extend([0; 2 * 17 + 12 + 4 + 2 + 4]);
+            db.push(mode);
+            text(&mut db, "");
+            text(&mut db, "tags");
+            db.extend([0; 2 + 1 + 1 + 8 + 1]);
+            text(&mut db, "sub\\1 A - B");
+            db.extend([0; 8 + 5 + 4 + 1]);
+        }
+        let wanted = ["aa", "bb", "cc", "dd"].map(String::from).into();
+        let found = listed_charts(&db, &root, &wanted).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(!found["aa"].1.mania);
+        let (file, c) = &found["bb"];
+        assert!(file.is_file() && c.mania);
+        assert_eq!((c.artist.as_str(), c.title.as_str(), c.version.as_str(), c.keys), ("A", "B", "Hard", 7));
+        assert!(listed_charts(&db[..db.len() - 5], &root, &wanted).is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..400 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never: {what}");
+    }
+
+    #[tokio::test]
+    async fn found_checked_and_sent() {
+        use axum::extract::{Path as Part, State};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::routing::{get, post, put};
+        use std::sync::Mutex;
+
+        let body = |v: Value| v.to_string();
+        const AT: i64 = 1_700_000_000_000;
+        #[derive(Default)]
+        struct Site {
+            // by md5: what becomes of the play
+            fate: HashMap<String, &'static str>,
+            reserved: Vec<(String, Value)>,
+            limited: bool,
+            // no results yet
+            slow: bool,
+            completes: usize,
+            auto: bool,
+            asked_held: usize,
+            uploads: usize,
+        }
+        type S = State<Arc<Mutex<Site>>>;
+        let md5_of = |s: &Site, id: &str| s.reserved[id.parse::<usize>().unwrap()].1["chart"]["md5"].as_str().unwrap().to_string();
+        let app = axum::Router::new()
+            .route("/api/local-imports/check", post(move |State(st): S, q: String| async move {
+                let q: Value = serde_json::from_str(&q).unwrap();
+                let s = st.lock().unwrap();
+                let plays: Vec<Value> = q["plays"].as_array().unwrap().iter().map(|p| {
+                    let fate = s.fate[p["chart_md5"].as_str().unwrap()];
+                    let status = if ["tracked", "deleted", "rejected"].contains(&fate) { fate } else { "new" };
+                    json!({ "id": p["id"], "status": status, "chart_known": fate == "held", "error": { "code": "x", "message": "No." } })
+                }).collect();
+                body(json!({ "plays": plays }))
+            }))
+            .route("/api/submissions", post(move |State(st): S, headers: HeaderMap, m: String| async move {
+                let m: Value = serde_json::from_str(&m).unwrap();
+                let mut s = st.lock().unwrap();
+                if !std::mem::replace(&mut s.limited, true) {
+                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")], body(json!({ "error": { "code": "rate_limited", "message": "Slow down." } })));
+                }
+                let id = s.reserved.len().to_string();
+                s.reserved.push((headers["idempotency-key"].to_str().unwrap().into(), m));
+                (StatusCode::OK, [("retry-after", "0")], body(json!({
+                    "state": "awaiting_assets", "submission_id": id, "needs_replay": true, "needs_beatmap": false,
+                    "replay_upload_path": format!("/api/submissions/{id}/replay"),
+                })))
+            }))
+            .route("/api/submissions/{id}/replay", put(move |State(st): S, Part(id): Part<String>| async move {
+                let mut s = st.lock().unwrap();
+                s.uploads += 1;
+                body(json!({ "state": if s.auto { "queued" } else { "awaiting_assets" }, "submission_id": id, "needs_replay": false }))
+            }))
+            .route("/api/submissions/{id}/complete", post(move |State(st): S| async move {
+                st.lock().unwrap().completes += 1;
+                (StatusCode::ACCEPTED, body(json!({ "state": "queued" })))
+            }))
+            .route("/api/local-imports/status", post(move |State(st): S, q: String| async move {
+                let q: Value = serde_json::from_str(&q).unwrap();
+                let mut s = st.lock().unwrap();
+                let ids = q["submission_ids"].as_array().unwrap();
+                assert!((1..=2).contains(&ids.len()));
+                let all: Vec<Value> = ids.iter().map(|id| {
+                    let mut r = match s.fate[&md5_of(&s, id.as_str().unwrap())] {
+                        _ if s.slow => json!({ "state": "queued", "review": null, "error": null }),
+                        "held" => {
+                            s.asked_held += 1;
+                            json!({ "state": "accepted", "review": if s.asked_held == 1 { "held" } else { "clear" }, "error": null })
+                        }
+                        "new" => json!({ "state": "accepted", "review": "clear", "error": null }),
+                        code => json!({ "state": "rejected", "review": null, "error": { "code": code, "message": "Because." } }),
+                    };
+                    r["submission_id"] = id.clone();
+                    r
+                }).collect();
+                body(json!({ "submissions": all }))
+            }))
+            .route("/api/submissions/{id}", get(move |State(st): S, Part(id): Part<String>| async move {
+                let s = st.lock().unwrap();
+                if s.slow {
+                    return body(json!({ "state": "queued" }));
+                }
+                body(match s.fate[&md5_of(&s, &id)] {
+                    "held" => json!({ "state": "accepted", "review": "held" }),
+                    "new" => json!({ "state": "accepted", "review": "clear" }),
+                    code => json!({ "state": "rejected", "error": { "code": code, "message": "Because." } }),
+                })
+            }));
+
+        let root = std::env::temp_dir().join(format!("hashi-local-{}", uuid::Uuid::new_v4()));
+        let (replays_dir, set) = (root.join("Data/r"), root.join("Songs/1 A - B"));
+        std::fs::create_dir_all(&replays_dir).unwrap();
+        std::fs::create_dir_all(&set).unwrap();
+        let site = Arc::new(Mutex::new(Site::default()));
+        let fates = ["new", "tracked", "deleted", "rejected", "duplicate_play", "replay_on_another_account", "replay_no_frames", "held"];
+        let mut charts = vec![];
+        for (i, fate) in fates.into_iter().enumerate() {
+            let osu = format!("osu file format v14\n[General]\nMode: 3\n[Metadata]\nTitle:{fate}\nArtist:A\nVersion:v\n[Difficulty]\nCircleSize:7\n");
+            let md5 = replays::md5_hex(osu.as_bytes());
+            // the site has this one's map, the computer doesn't
+            if fate != "held" {
+                std::fs::write(set.join(format!("{i}.osu")), &osu).unwrap();
+            }
+            let at = AT + i as i64 * 1000;
+            let mut osr = header(&md5, "someone", at);
+            osr.extend(4i32.to_le_bytes());
+            osr.extend([1, 2, 3, 4]);
+            osr.extend(77i64.to_le_bytes());
+            std::fs::write(replays_dir.join(file_name(&md5, at)), osr).unwrap();
+            site.lock().unwrap().fate.insert(md5.clone(), fate);
+            charts.push((md5, at));
+        }
+        // scores.db: the first play, and one of the same map whose replay is gone
+        let mut db = 20_250_101i32.to_le_bytes().to_vec();
+        db.extend(1i32.to_le_bytes());
+        text(&mut db, &charts[0].0);
+        db.extend(2i32.to_le_bytes());
+        for at in [AT, AT + 60_000] {
+            db.extend(header(&charts[0].0, "someone", at));
+            db.extend((-1i32).to_le_bytes());
+            db.extend(0i64.to_le_bytes());
+        }
+        std::fs::write(root.join("scores.db"), db).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = app.with_state(site.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (b, dir) = crate::auth::tests::test_bridge(&origin);
+        {
+            let mut s = b.st();
+            s.config.key = Some(crate::auth::tests::new_key());
+            s.config.connection = Some(Default::default());
+            s.connection.status = "connected".into();
+            s.access_token = Some("test-access".into());
+            s.access_expires_at = now_ms() + 3_600_000;
+            s.caps = Some(json!({ "issuer": origin, "api_prefix": "/api", "local_import": { "enabled": true, "reservations_per_minute": 600 } }));
+            s.reader.stable_dirs = Some((root.clone(), root.join("Songs")));
+        }
+
+        // the window closing while it looks
+        let looking = tokio::spawn({
+            let b = b.clone();
+            async move { scan(&b).await.is_ok() }
+        });
+        tokio::task::yield_now().await;
+        assert!(b.st().local.scanning);
+        looking.abort();
+        let _ = looking.await;
+        assert!(!b.st().local.scanning);
+
+        let found = scan(&b).await.unwrap();
+        let found = found["plays"].as_array().unwrap();
+        let missing = |title: &str| found.iter().find(|p| p["title"] == title && p["missing"] != "replay").map(|p| p["missing"].clone()).unwrap();
+        assert_eq!(found.len(), 9);
+        assert_eq!(found.iter().filter(|p| p["missing"] == "replay").count(), 1);
+        assert_eq!(missing("new"), Value::Null);
+        assert_eq!(missing("tracked"), "tracked");
+        assert_eq!(missing("deleted"), "deleted");
+        assert_eq!(missing("rejected"), "refused");
+        // its map is only on the site, so it has no title here
+        assert_eq!(missing(""), Value::Null);
+        let new = found.iter().find(|p| p["title"] == "new" && p["missing"].is_null()).unwrap();
+        assert_eq!((&new["keys"], &new["at"], &new["client"], &new["name"]), (&json!(7), &json!(AT), &json!("stable"), &json!("someone")));
+
+        let ids = || found.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert!(send(&b, ids()));
+        assert!(!send(&b, ids()), "one at a time");
+        until("all sent", || !b.st().local.busy()).await;
+        let now = status(&b, 0, false);
+        let title = |id: &Value| found.iter().find(|p| p["id"] == *id).unwrap()["title"].as_str().unwrap().to_string();
+        let results: HashMap<String, (Value, Value)> =
+            now["job"]["results"].as_array().unwrap().iter().map(|r| (title(&r[0]), (r[1].clone(), r[2].clone()))).collect();
+        assert_eq!(results.len(), 5);
+        assert_eq!(results["new"].0, "sent");
+        assert_eq!(results["duplicate_play"].0, "already");
+        assert_eq!(results["replay_on_another_account"].0, "taken");
+        assert_eq!(results["replay_no_frames"], (json!("failed"), json!("Because.")));
+        assert_eq!(results[""].0, "review");
+        assert_eq!((&now["job"]["over"], &now["job"]["stopped"]), (&json!(true), &json!(false)));
+        {
+            let s = site.lock().unwrap();
+            assert_eq!((s.reserved.len(), s.uploads), (5, 5));
+            assert!(s.reserved.iter().all(|(key, m)| *key == format!("local:{}", m["replay"]["sha256"].as_str().unwrap()) && m["capture_kind"] == "local_import"));
+            let known = s.reserved.iter().find(|(_, m)| s.fate[m["chart"]["md5"].as_str().unwrap()] == "held").unwrap();
+            assert_eq!(known.1["chart"].as_object().unwrap().len(), 1);
+        }
+        assert!(queue::takes_new_plays(&b), "the local ones' limit isn't the new ones'");
+        assert!(b.st().queue.items.is_empty());
+        assert_eq!(std::fs::read_dir(&b.env.blob_dir).unwrap().count(), 0, "no copies left");
+
+        // closed halfway and opened again: it goes on where it was, and nothing goes twice
+        assert!(steer(&b, "seen"));
+        {
+            let mut s = site.lock().unwrap();
+            assert_eq!(s.completes, 5);
+            s.reserved.clear();
+            (s.slow, s.auto, s.completes) = (true, true, 0);
+        }
+        b.st().caps.as_mut().unwrap()["local_import"]["status_max_items"] = json!(2);
+        b.st().caps.as_mut().unwrap()["local_import"]["status_poll_seconds"] = json!(1);
+        assert!(send(&b, ids()));
+        until("some sent", || b.st().local.job.as_ref().unwrap().sent.len() >= 2).await;
+        assert!(steer(&b, "pause"));
+        until("settled", || b.st().local.job.as_ref().unwrap().sent.len() == site.lock().unwrap().reserved.len()).await;
+        save(&b).await;
+        let before = b.st().local.job.take().unwrap();
+        assert!(before.results.is_empty());
+        site.lock().unwrap().slow = false;
+        resume(&b).await;
+        assert!(b.st().local.job.as_ref().unwrap().paused, "still paused");
+        assert!(steer(&b, "resume"));
+        until("the rest sent", || !b.st().local.busy()).await;
+        {
+            let s = b.st();
+            let mut ends: Vec<&str> = s.local.job.as_ref().unwrap().results.iter().map(|(_, end, _)| end.as_str()).collect();
+            ends.sort_unstable();
+            assert_eq!(ends, ["already", "failed", "sent", "sent", "taken"]);
+        }
+        assert_eq!(site.lock().unwrap().completes, 0, "the site does it itself");
+        assert_eq!(site.lock().unwrap().reserved.len(), 5);
+        assert!(dir.join(FILE).is_file(), "kept until its end was shown");
+
+        // paused: nothing more goes. stopped: what wasn't sent is still the player's to send
+        assert!(steer(&b, "seen"));
+        assert!(send(&b, ids()));
+        assert!(steer(&b, "pause"));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let reserved = site.lock().unwrap().reserved.len();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(site.lock().unwrap().reserved.len(), reserved);
+        assert!(steer(&b, "stop"));
+        until("stopped", || b.st().local.job.as_ref().unwrap().over).await;
+        assert!(b.st().local.job.as_ref().unwrap().stopped);
+
+        server.abort();
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    #[ignore = "reads this computer's own osu!"]
+    async fn scan_here() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        b.st().reader.lazer_files_dir = b.env.lazer_dir.join("files");
+        for _ in 0..2 {
+            let at = std::time::Instant::now();
+            let v = find(&b).await.unwrap();
+            println!("{:?} {}", at.elapsed(), status(&b, 0, false));
+            for client in ["stable", "lazer"] {
+                let of = v.iter().filter(|p| p.client == client);
+                println!("{client}: {} of {} with osu!'s id", of.clone().filter(|p| p.online_id.is_some()).count(), of.count());
+            }
+            let v = json!({ "plays": v.iter().map(Saved::public).collect::<Vec<_>>() });
+            let mut by: BTreeMap<String, usize> = BTreeMap::new();
+            for p in v["plays"].as_array().unwrap() {
+                *by.entry(format!("{} {} {}", p["client"], p["name"], p["missing"])).or_default() += 1;
+            }
+            println!("{by:#?}");
+            for p in v["plays"].as_array().unwrap().iter().step_by(25) {
+                println!("{p}");
+            }
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

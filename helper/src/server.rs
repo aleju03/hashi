@@ -381,6 +381,12 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
                 Err(_) => empty(500),
             };
         }
+        // what the local plays are up to, ?since=<n> the results after the first n, ?plays=1 the plays too
+        if path == "/local" {
+            let query: Vec<(String, String)> = url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+            let since = query.iter().find(|(k, _)| k == "since").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+            return json(200, &crate::local::status(b, since, query.iter().any(|(k, _)| k == "plays")));
+        }
         if path == "/state" {
             let mut res = json(200, &b.snapshot());
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -453,6 +459,24 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
         if path == "/live/on" || path == "/live/off" {
             let ok = crate::live::set_live_setting(b, path == "/live/on").await;
             return saved(b, ok);
+        }
+        if path == "/local/scan" {
+            return match crate::local::scan(b).await {
+                Ok(found) => json(200, &found),
+                Err(message) => {
+                    crate::log!("local plays: {message}");
+                    json(500, &serde_json::json!({ "error": message }))
+                }
+            };
+        }
+        // the ids of the plays to send
+        if path == "/local/send" {
+            let Ok(bytes) = axum::body::to_bytes(req.into_body(), 32 << 20).await else { return empty(413) };
+            let Ok(ids) = serde_json::from_slice::<Vec<String>>(&bytes) else { return empty(400) };
+            return empty(if crate::local::send(b, ids) { 204 } else { 409 });
+        }
+        if let Some(what) = path.strip_prefix("/local/") {
+            return empty(if crate::local::steer(b, what) { 204 } else { 404 });
         }
         if path == "/looks/mine" {
             crate::looks::refresh_mine(b, false);

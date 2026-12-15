@@ -39,13 +39,13 @@ pub(crate) fn parse_int(s: &str) -> f64 {
 }
 
 // parseFloat's leading number
-fn parse_float(s: &str) -> f64 {
+pub(crate) fn parse_float(s: &str) -> f64 {
     let s = s.trim();
     (1..=s.len()).rev().filter(|&i| s.is_char_boundary(i)).find_map(|i| s[..i].parse::<f64>().ok()).unwrap_or(f64::NAN)
 }
 
 // osu! reads the key count as C#'s Math.Round, halves to even
-fn key_count(cs: f64) -> usize {
+pub(crate) fn key_count(cs: f64) -> usize {
     // clamp lets NaN through and NaN as usize is 0, so an unreadable CircleSize gets the default
     if cs.is_nan() {
         return 4;

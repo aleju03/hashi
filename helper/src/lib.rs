@@ -10,6 +10,7 @@ mod judge;
 pub mod lazer;
 mod leaderboard;
 mod live;
+mod local;
 mod looks;
 mod osr;
 pub mod player;
@@ -328,6 +329,7 @@ pub(crate) struct State {
     pub dans: dan::Dans,
     pub update: update::UpdateState,
     pub autostart: Option<bool>,
+    pub local: local::Local,
 }
 
 impl State {
@@ -473,6 +475,8 @@ data: {}
             },
             // false once the site said it takes no reports, null before it was asked
             "reports": s.caps.as_ref().map(|c| c.get("bug_reports").is_some_and(Value::is_object)),
+            // the site takes the plays from before
+            "localPlays": local::limits(s.caps.as_ref()).is_some(),
             "goals": goals::public(self),
             "plays": items.into_iter().map(|i| queue::public_item(i, &self.env.origin, profile.as_deref())).collect::<Vec<_>>(),
         })
@@ -670,6 +674,7 @@ data: {}
             let _ = tokio::time::timeout(Duration::from_millis(1500), presence::clear_presence(self)).await;
         }
         let _ = tokio::time::timeout(Duration::from_millis(1500), live::stop(self)).await;
+        local::save(self).await;
         let _turn = self.queue_write.lock().await;
     }
 }
@@ -873,6 +878,7 @@ pub async fn start(opts: Options) -> Result<Arc<Bridge>, String> {
             dans: Default::default(),
             update: update::UpdateState::default(),
             autostart: None,
+            local: Default::default(),
         }),
         http,
         http_fresh,
@@ -905,6 +911,7 @@ pub async fn start(opts: Options) -> Result<Arc<Bridge>, String> {
     server::watch_counter(&bridge);
     update::watch_updates(&bridge);
     autostart::load(&bridge);
+    local::resume(&bridge).await;
 
     let b = bridge.clone();
     bridge.spawn(async move {
@@ -1039,6 +1046,7 @@ pub(crate) mod tests {
             dans: Default::default(),
             update: Default::default(),
             autostart: None,
+            local: Default::default(),
         }
     }
 }

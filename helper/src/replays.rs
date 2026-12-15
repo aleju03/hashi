@@ -398,7 +398,7 @@ async fn attach_replay(b: &Arc<Bridge>, id: &str, file: Fresh) -> Result<(), Str
     Ok(())
 }
 
-fn replay_accuracy(r: &osr::Replay, lazer: bool) -> Option<f64> {
+pub(crate) fn replay_accuracy(r: &osr::Replay, lazer: bool) -> Option<f64> {
     use crate::judge::Mode;
     let [n300, n100, n50, geki, katu, miss] = r.counts;
     let counts = [0, geki, n300, katu, n100, n50, miss];
@@ -430,6 +430,57 @@ async fn find_chart(b: &Arc<Bridge>, md5: &str, hint: Option<PathBuf>, set: Opti
     }
     b.st().chart_index = Some(index);
     Ok(found)
+}
+
+// where in Songs each of these maps is, by md5, in the folders that changed after `since`. Without it
+// every .osu is read the first time, before the index has its md5
+pub(crate) async fn find_charts(b: &Arc<Bridge>, wanted: HashSet<String>, since: Option<std::time::SystemTime>) -> HashMap<String, PathBuf> {
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let known = b.st().chart_index.clone();
+    let mut index: HashMap<String, ChartEntry> = match known {
+        Some(i) => i,
+        None => crate::read_json_file(&b.env.chart_index_file).await.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
+    };
+    let songs = b.songs_dir();
+    let walked = tokio::task::spawn_blocking(move || {
+        let mut dirty = false;
+        let mut found = HashMap::new();
+        let indexed: Vec<PathBuf> = index.iter().filter(|(_, e)| wanted.contains(&e.md5)).map(|(f, _)| PathBuf::from(f)).collect();
+        for file in indexed {
+            let Ok(st) = std::fs::metadata(&file) else { continue };
+            if let Some(md5) = cached_md5(&file, &st, &mut index, &mut dirty).filter(|m| wanted.contains(m)) {
+                found.entry(md5).or_insert(file);
+            }
+        }
+        let sets = std::fs::read_dir(&songs).into_iter().flatten().flatten();
+        let recent = |e: &std::fs::DirEntry| since.is_none_or(|since| e.metadata().and_then(|m| m.modified()).is_ok_and(|at| at > since));
+        for set in sets.filter(|e| recent(e) && e.path().is_dir()) {
+            if found.len() == wanted.len() {
+                break;
+            }
+            for e in std::fs::read_dir(set.path()).into_iter().flatten().flatten() {
+                let file = e.path();
+                if !file.extension().is_some_and(|x| x.eq_ignore_ascii_case("osu")) {
+                    continue;
+                }
+                let Ok(st) = e.metadata() else { continue };
+                if let Some(md5) = cached_md5(&file, &st, &mut index, &mut dirty).filter(|m| wanted.contains(m)) {
+                    found.entry(md5).or_insert(file);
+                }
+            }
+        }
+        (found, index, dirty)
+    })
+    .await;
+    let Ok((found, index, dirty)) = walked else { return HashMap::new() };
+    if dirty {
+        let v = serde_json::to_value(&index).unwrap_or_default();
+        let _ = crate::write_json_file(&b.env.chart_index_file, &v).await;
+        b.st().chart_index = Some(index);
+    }
+    found
 }
 
 type SearchResult = Result<(Option<PathBuf>, HashMap<String, ChartEntry>, bool), String>;
@@ -511,7 +562,9 @@ pub(crate) async fn keep_blob(b: &Bridge, bytes: &[u8]) -> Result<Blob, String> 
     crate::create_private_dir(&b.env.blob_dir).await.map_err(|e| e.to_string())?;
     // whole or not there, a half-written one would be kept for good
     if !file.exists() {
-        let tmp = file.with_extension("tmp");
+        // two uploads can keep the same map at once
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = file.with_extension(format!("{}.tmp", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let written = match crate::write_private(&tmp, bytes).await {
             Ok(()) => tokio::fs::rename(&tmp, &file).await,
             Err(e) => Err(e),
@@ -720,11 +773,11 @@ mod tests {
 
     #[test]
     fn accuracy_comes_from_the_replay_counts() {
-        let replay = |mods| crate::osr::Replay { mode: 3, mods, counts: [246, 3, 0, 769, 27, 2], rows: vec![], lazer: None };
+        let replay = |mods| crate::osr::Replay { mode: 3, lazer_file: false, online_id: None, mods, counts: [246, 3, 0, 769, 27, 2], rows: vec![], lazer: None };
         assert!((replay_accuracy(&replay(0), false).unwrap() - 98.7584).abs() < 1e-4);
         let v2 = replay_accuracy(&replay(1 << 29), false).unwrap();
         assert!(v2 < replay_accuracy(&replay(0), false).unwrap());
         assert_eq!(replay_accuracy(&replay(0), true), Some(v2));
-        assert_eq!(replay_accuracy(&crate::osr::Replay { mode: 3, mods: 0, counts: [0; 6], rows: vec![], lazer: None }, false), None);
+        assert_eq!(replay_accuracy(&crate::osr::Replay { mode: 3, lazer_file: false, online_id: None, mods: 0, counts: [0; 6], rows: vec![], lazer: None }, false), None);
     }
 }

@@ -325,6 +325,7 @@ function ovStanding(e, mine, still = false) {
     grade && el("span", { class: `grade ${tone}` }, grade),
     lookFace("avatar", e.avatarUrl && rowImg(`avatar ${e.userId ?? e.username}`, { src: e.avatarUrl, alt: "" }), rowLook(e)?.frame, 20, { key: `ov row ${e.userId}` }),
     el("span", { class: "player", style: e.avatarAccent && `--name: ${e.avatarAccent}` }, styledName(e.username, rowLook(e)?.name)),
+    e.imported && importedMark(),
     el("span", { class: "mods" }, e.mods.filter((m) => m !== "CL").map((m) => modBadge(m, { rate: e.rate }))),
     el("span", { class: "acc" }, typeof e.accuracy === "number" ? `${accText(e.accuracy)}%` : "")),
   open && el("li", { class: "ov-standing-detail" }, scoreDetail(e))];

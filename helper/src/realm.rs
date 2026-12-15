@@ -295,6 +295,28 @@ pub(crate) fn lazer_skin(realm: &Realm, id: uuid::Uuid) -> Option<LazerSkin> {
     Some(LazerSkin { name, files })
 }
 
+// the plays lazer has saved, as (its replay, the map's .osu), hashes in lazer's files folder. the
+// failed ones and those being deleted are left out
+pub(crate) fn scores(realm: &Realm) -> Option<Vec<(String, String)>> {
+    let scores = realm.table("class_Score")?.rows(&[("DeletePending", Kind::Int), ("Rank", Kind::Int), ("BeatmapHash", Kind::Str), ("Files", Kind::Links)])?;
+    let usages: HashMap<i64, Vec<Cell>> = realm.table("class_RealmNamedFileUsage")?.rows(&[("File", Kind::Link)])?.into_iter().collect();
+    let hashes: HashMap<i64, Vec<Cell>> = realm.table("class_File")?.rows(&[("Hash", Kind::Str)])?.into_iter().collect();
+    let replay = |uses: &[Option<i64>]| {
+        let [Cell::Link(Some(file))] = &usages.get(uses.iter().flatten().next()?)?[..] else { return None };
+        let [Cell::Str(Some(hash))] = &hashes.get(file)?[..] else { return None };
+        Some(hash.clone())
+    };
+    Some(
+        scores
+            .into_iter()
+            .filter_map(|(_, row)| match &row[..] {
+                [Cell::Int(0), Cell::Int(0..), Cell::Str(Some(chart)), Cell::Links(uses)] => Some((replay(uses)?, chart.clone())),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 // every skin lazer has, by id and name. lazer's own built-in skins have no files and aren't kept
 pub(crate) fn skins(realm: &Realm) -> Option<Vec<(uuid::Uuid, String)>> {
     let rows = realm.table("class_Skin")?.rows(&[("ID", Kind::Uuid), ("Name", Kind::Str), ("Files", Kind::Links)])?;

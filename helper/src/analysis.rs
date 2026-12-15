@@ -1362,7 +1362,7 @@ mod tests {
 
     #[test]
     fn lazer_mods_are_matched_whole() {
-        let replay = |mods: serde_json::Value| crate::osr::Replay { mode: 3, mods: 0, counts: [0; 6], rows: vec![], lazer: Some(serde_json::json!({ "mods": mods })) };
+        let replay = |mods: serde_json::Value| crate::osr::Replay { mode: 3, lazer_file: false, online_id: None, mods: 0, counts: [0; 6], rows: vec![], lazer: Some(serde_json::json!({ "mods": mods })) };
         // HD+CO reads "HDCO", which isn't daycore
         let hdco = replay(serde_json::json!([{ "acronym": "HD" }, { "acronym": "CO" }]));
         assert_eq!(super::replay_mods(&hdco, true), ("HDCO".into(), None));

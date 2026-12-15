@@ -185,6 +185,13 @@ function scoreDetail(e) {
       el("a", { href: `${snapshot.connection.origin}/player/${encodeURIComponent(e.username)}`, target: "_blank", rel: "noreferrer" }, "Profile")));
 }
 
+// the same mark as on the site, for a play sent from the ones osu! had saved
+function importedMark() {
+  const mark = el("span", { class: "imported", role: "img", title: "Imported from local plays", "aria-label": "Imported from local plays" });
+  mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="cloud" d="M8 17.7a4.1 4.1 0 0 1-.7-8.14 5.2 5.2 0 0 1 9.9.9 3.7 3.7 0 0 1-.6 7.24z"/><path d="M12 15.7v-4.6M9.9 12.9l2.1-2.1 2.1 2.1"/></svg>';
+  return mark;
+}
+
 function standing(e, mine) {
   const [grade, tone] = GRADES[e.grade] ?? [e.grade, "d"];
   const name = e.username === snapshot.connection.username;
@@ -194,7 +201,7 @@ function standing(e, mine) {
     grade && el("span", { class: `grade ${tone}` }, grade),
     lookFace("avatar", e.avatarUrl && rowImg(`avatar ${e.userId ?? e.username}`, { src: e.avatarUrl, alt: "", loading: "lazy" }), rowLook(e)?.frame, 26, { key: `row ${e.userId}` }),
     el("span", { class: "player", style: e.avatarAccent && `--name: ${e.avatarAccent}` }, styledName(e.username, rowLook(e)?.name)),
-    e.app === "mania-bridge" && rowImg(`app ${e.userId ?? e.username}`, { class: "app", src: "images/app.svg", alt: "", title: "Sent with Hashi" }),
+    e.imported ? importedMark() : e.app === "mania-bridge" && rowImg(`app ${e.userId ?? e.username}`, { class: "app", src: "images/app.svg", alt: "", title: "Sent with Hashi" }),
     el("span", { class: "mods" }, e.mods.filter((m) => m !== "CL").map((m) => modBadge(m, { rate: e.rate }))),
     el("span", { class: "acc" }, typeof e.accuracy === "number" ? `${accText(e.accuracy)}%` : ""),
     el("span", { class: "when", title: e.playedAt ? new Date(e.playedAt).toLocaleString() : null }, e.playedAt ? ago(e.playedAt) : "")),

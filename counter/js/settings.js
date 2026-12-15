@@ -285,6 +285,7 @@ function settings(c, host, reconnect) {
     c.username
       ? [
           sharing(),
+          localSetting(),
           el("div", { class: "setting" },
             el("div", { class: "text" },
               el("span", { class: "title" }, "Connected as ", c.username),
@@ -327,7 +328,7 @@ function settings(c, host, reconnect) {
 
 function toggleSettings() {
   settingsOpen = !settingsOpen;
-  ettPage = null;
+  ettPage = localPage = null;
   if (settingsOpen) {
     loadEtterna();
     goalsOpen = false;

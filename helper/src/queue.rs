@@ -99,7 +99,7 @@ fn retry_delay(attempts: u32) -> i64 {
     STEPS[(attempts as usize).min(STEPS.len() - 1)]
 }
 
-fn retry_later(item: &mut Item, message: &str, delay_ms: Option<i64>) {
+pub(crate) fn retry_later(item: &mut Item, message: &str, delay_ms: Option<i64>) {
     item.attempts += 1;
     let wait = delay_ms.unwrap_or_else(|| retry_delay(item.attempts - 1));
     item.next_attempt_at = now_ms() + wait;
@@ -272,7 +272,7 @@ fn new_poll(item: &mut Item) {
 }
 
 // reserving again is idempotent, so always start from the current receipt
-async fn step(b: &Arc<Bridge>, item: &mut Item) -> Result<(), Fail> {
+pub(crate) async fn step(b: &Arc<Bridge>, item: &mut Item) -> Result<(), Fail> {
     if item.phase == "held" {
         item.phase = "send".into();
     }
@@ -297,8 +297,13 @@ async fn step(b: &Arc<Bridge>, item: &mut Item) -> Result<(), Fail> {
                 receipt = next;
             }
         }
+        // where the site completes a local one itself once it has the last file
+        if item.local && state_of(&receipt) != "awaiting_assets" {
+            new_poll(item);
+            return Ok(());
+        }
         // removed, held or sending turned off while the files went up: completing is what makes it count
-        if !still_wanted(b, &item.id) {
+        if !still_wanted(b, item) {
             return Ok(());
         }
         let id = item.submission_id.clone().unwrap_or_default();
@@ -326,9 +331,12 @@ async fn step(b: &Arc<Bridge>, item: &mut Item) -> Result<(), Fail> {
     Ok(())
 }
 
-fn still_wanted(b: &Arc<Bridge>, id: &str) -> bool {
+fn still_wanted(b: &Arc<Bridge>, item: &Item) -> bool {
     let s = b.st();
-    !s.sends_no_plays() && s.queue.items.iter().any(|i| i.id == id && !i.on_hold)
+    if item.local {
+        return s.local.sending();
+    }
+    !s.sends_no_plays() && s.queue.items.iter().any(|i| i.id == item.id && !i.on_hold)
 }
 
 // Etterna's own result for each note: a third file where the site takes one, as it outgrows what a manifest may weigh
@@ -362,6 +370,13 @@ fn manifest(item: &Item, results_as_file: bool) -> Value {
         "replay": { "sha256": replay.map(|r| r.sha256.clone()), "byte_length": replay.map(|r| r.byte_length) },
         "chart": { "md5": chart.and_then(|c| c.md5.clone()), "sha256": chart.map(|c| c.sha256.clone()), "byte_length": chart.map(|c| c.byte_length) },
     });
+    if item.local {
+        m["capture_kind"] = "local_import".into();
+        // the site has the map, this computer doesn't
+        if chart.is_none() {
+            m["chart"] = json!({ "md5": item.play.beatmap_md5 });
+        }
+    }
     if let Some(at) = replay.and_then(|r| r.played_at.clone()) {
         m["observed"] = json!({ "finished_at": at });
     }
@@ -613,7 +628,12 @@ fn handle_error(b: &Arc<Bridge>, item: &mut Item, res: &Resp, body: &Value, stag
     }
     if res.status == 429 {
         let wait = retry_after_ms.unwrap_or(60_000);
-        b.st().pump.paused_until = now_ms() + wait;
+        // the local ones have limits of their own, the new plays don't wait for those
+        if item.local {
+            b.st().local.wait(wait);
+        } else {
+            b.st().pump.paused_until = now_ms() + wait;
+        }
         retry_later(item, &message, Some(wait));
         return Ok(None);
     }
@@ -730,6 +750,7 @@ pub(crate) async fn prune_queue(b: &Arc<Bridge>) -> bool {
         let pruned = s.queue.items.len() != before;
         let mut keep: std::collections::HashSet<String> =
             s.queue.items.iter().flat_map(|i| [i.replay.as_ref(), i.chart.as_ref()]).flatten().map(|x| x.sha256.clone()).collect();
+        keep.extend(s.local.blobs().cloned());
         for raw in &s.queue.unparsed {
             for k in ["/replay/sha256", "/chart/sha256"] {
                 if let Some(h) = raw.pointer(k).and_then(Value::as_str) {
@@ -751,6 +772,11 @@ pub(crate) async fn prune_queue(b: &Arc<Bridge>) -> bool {
         }
     }
     pruned
+}
+
+#[cfg(test)]
+pub(crate) fn takes_new_plays(b: &Arc<Bridge>) -> bool {
+    now_ms() >= b.st().pump.paused_until
 }
 
 #[cfg(test)]

@@ -7,32 +7,32 @@ pub struct OsrHeader {
     pub complete: bool,
 }
 
-struct Reader<'a> {
-    buf: &'a [u8],
-    o: usize,
+pub(crate) struct Reader<'a> {
+    pub buf: &'a [u8],
+    pub o: usize,
 }
 
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+impl<'a> Reader<'a> {
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.o.checked_add(n).filter(|&e| e <= self.buf.len()).ok_or("short file")?;
         let s = &self.buf[self.o..end];
         self.o = end;
         Ok(s)
     }
 
-    fn u8(&mut self) -> Result<u8, String> {
+    pub fn u8(&mut self) -> Result<u8, String> {
         Ok(self.take(1)?[0])
     }
 
-    fn i32(&mut self) -> Result<i32, String> {
+    pub fn i32(&mut self) -> Result<i32, String> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
-    fn u16(&mut self) -> Result<u16, String> {
+    pub fn u16(&mut self) -> Result<u16, String> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
 
-    fn i64(&mut self) -> Result<i64, String> {
+    pub fn i64(&mut self) -> Result<i64, String> {
         Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 
@@ -50,15 +50,19 @@ impl Reader<'_> {
         }
     }
 
-    fn string(&mut self) -> Result<Option<String>, String> {
+    pub fn raw_string(&mut self) -> Result<Option<&'a [u8]>, String> {
         match self.u8()? {
             0x00 => Ok(None),
             0x0b => {
                 let len = self.uleb()?;
-                Ok(Some(String::from_utf8_lossy(self.take(len)?).into_owned()))
+                self.take(len).map(Some)
             }
             _ => Err("bad string marker".into()),
         }
+    }
+
+    pub fn string(&mut self) -> Result<Option<String>, String> {
+        Ok(self.raw_string()?.map(|s| String::from_utf8_lossy(s).into_owned()))
     }
 }
 
@@ -82,6 +86,7 @@ pub fn parse_osr(buf: &[u8]) -> Result<OsrHeader, String> {
 
 pub struct Replay {
     pub mode: u8,
+    pub lazer_file: bool,
     pub mods: i64,
     // 300, 100, 50, geki (PERFECT), katu (GOOD), miss
     pub counts: [u32; 6],
@@ -89,9 +94,20 @@ pub struct Replay {
     pub rows: Vec<(f64, f64, f64)>,
     // what lazer adds after the frames: mods with their settings, the exact judgement counts
     pub lazer: Option<serde_json::Value>,
+    // the score's id on osu!, for one that was submitted
+    pub online_id: Option<i64>,
 }
 
 pub fn parse_replay(buf: &[u8]) -> Result<Replay, String> {
+    read_replay(buf, true)
+}
+
+// without its frames, which take most of the time to read
+pub fn parse_summary(buf: &[u8]) -> Result<Replay, String> {
+    read_replay(buf, false)
+}
+
+fn read_replay(buf: &[u8], frames: bool) -> Result<Replay, String> {
     let mut r = Reader { buf, o: 0 };
     let mode = r.u8()?;
     let version = r.i32()?;
@@ -109,16 +125,19 @@ pub fn parse_replay(buf: &[u8]) -> Result<Replay, String> {
     r.i64()?;
     let len = r.i32()?;
     let data = r.take(usize::try_from(len).map_err(|_| "bad frame length")?)?;
-    let rows = parse_rows(&decompress(data)?)?;
-    let mut lazer = None;
-    if version >= 30000001 && r.i64().is_ok() {
+    let rows = if frames { parse_rows(&decompress(data)?)? } else { vec![] };
+    let mut lazer: Option<serde_json::Value> = None;
+    let online_id = r.i64().ok();
+    if version >= 30000001 && online_id.is_some() {
         if let Ok(len) = r.i32() {
             if let Some(data) = usize::try_from(len).ok().and_then(|n| r.take(n).ok()) {
                 lazer = decompress(data).ok().and_then(|text| serde_json::from_slice(&text).ok());
             }
         }
     }
-    Ok(Replay { mode, mods, counts, rows, lazer })
+    // lazer leaves the header's empty and keeps its own with the mods
+    let lazer_id = lazer.as_ref().and_then(|l| l.get("online_id")).and_then(serde_json::Value::as_i64);
+    Ok(Replay { mode, lazer_file: version >= 30000000, mods, counts, rows, lazer, online_id: lazer_id.or(online_id).filter(|id| *id > 0) })
 }
 
 fn decompress(data: &[u8]) -> Result<Vec<u8>, String> {

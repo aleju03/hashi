@@ -1,0 +1,572 @@
+// the plays osu! saved before they were sent from here: found on the computer, asked whose they are,
+// then sent. Opened from the settings, and drawn in their place.
+// The helper finds and sends them, so they keep going with the window closed.
+let localPage = null;
+// outlives its page, plays keep going while the player is elsewhere
+let localJob = null;
+// what was found and picked, for when the page is opened again
+let localKept = null;
+
+const LOCAL_ROWS = 8;
+const LOCAL_ASK_MS = 1000;
+const LOCAL_GAMES = [["stable", "osu!stable"], ["lazer", "osu!lazer"]];
+const LOCAL_LEFT = {
+  you: () => "You left it out",
+  name: (p) => `Played as ${p.name || "no name"}`,
+  map: () => "The map isn't on this computer",
+  replay: () => "Has no replay saved",
+  tracked: () => "Already tracked",
+  deleted: () => "You deleted it from your profile",
+  convert: () => "Not a mania map",
+  refused: (p) => p.refused ?? "Mania Tracker refused it before",
+};
+const LOCAL_LEFT_GROUPS = { you: "By you", name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", refused: "Refused before" };
+const LOCAL_RESULTS = {
+  taken: "Another player already has this play",
+  review: "Saved, but hidden and not counted",
+  failed: "Couldn't be sent",
+  already: "Already tracked",
+};
+
+const LOCAL_MARKS = { sent: "Added", already: "Already tracked", taken: "Blocked", failed: "Not sent", review: "Not counted" };
+
+const localCount = (n) => n.toLocaleString("en-US");
+const localPlays = (n) => `${localCount(n)} ${n === 1 ? "play" : "plays"}`;
+// as osu! compares names: case aside, and a space is an underscore
+const localName = (name) => String(name ?? "").trim().toLowerCase().replaceAll(" ", "_");
+const localDate = (at) => new Date(at).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+
+const localRunning = () => !!localJob && !localJob.over;
+
+function openLocal(from = "settings") {
+  settingsOpen = true;
+  ettPage = null;
+  if (!localJob && localKept && localKept.user === snapshot.connection.username) {
+    localPage = Object.assign(localKept, { from });
+    return render();
+  }
+  localPage = { from, user: snapshot.connection.username, step: localJob ? "send" : "scan", found: {}, plays: null, mine: new Set(), out: new Set(), q: "", peek: null, tab: null, at: 0 };
+  render();
+  if (!localJob) scanLocal();
+}
+
+function closeLocal() {
+  if (localPage?.from === "plays") settingsOpen = false;
+  localKept = localPage && !localJob && !localPage.error ? localPage : null;
+  localPage = null;
+  if (localJob?.over) localJob = null;
+  render();
+}
+
+async function scanLocal() {
+  const p = localPage;
+  p.step = "scan";
+  p.error = null;
+  let looking = true;
+  const watch = async () => {
+    while (looking) {
+      const now = await askLocal().catch(() => null);
+      if (!looking) return;
+      if (now?.scanning) {
+        p.found = now.found;
+        if (localPage === p) render();
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  };
+  watch();
+  try {
+    const res = await fetch(`${BRIDGE}/local/scan`, { method: "POST" });
+    if (!res.ok) throw new Error();
+    const out = await res.json();
+    p.found = out.found ?? {};
+    p.plays = out.plays.map((x) => ({ ...x, title: x.title || "Unknown map" })).sort((a, b) => b.at - a.at);
+    p.step = localNames(p).some((n) => !n.account) ? "names" : "review";
+  } catch {
+    // it doesn't look while some are being sent
+    if (await pickUpLocal()) return void (looking = false);
+    p.error = "Couldn't look for your plays.";
+    if (localKept === p) localKept = null;
+  }
+  looking = false;
+  if (localPage === p) render();
+}
+
+async function askLocal(query = "") {
+  const res = await fetch(`${BRIDGE}/local${query}`);
+  if (!res.ok) throw new Error();
+  return res.json();
+}
+
+const tellLocal = (what) => fetch(`${BRIDGE}/local/${what}`, { method: "POST" }).catch(() => {});
+
+// every name the plays are under, the account's first, then by how many
+function localNames(p) {
+  const own = localName(snapshot.connection.username);
+  const names = new Map();
+  for (const play of p.plays) {
+    const key = localName(play.name);
+    const n = names.get(key) ?? { key, name: play.name, plays: [], account: key === own };
+    n.plays.push(play);
+    names.set(key, n);
+  }
+  return [...names.values()].sort((a, b) => b.account - a.account || b.plays.length - a.plays.length);
+}
+
+// each play goes or is left out for one reason, whoever played it first
+function localSplit(p) {
+  const own = localName(snapshot.connection.username);
+  const go = [];
+  const left = [];
+  for (const play of p.plays) {
+    const name = localName(play.name);
+    const why = name !== own && !p.mine.has(name) ? "name" : play.missing ?? (p.out.has(play.id) ? "you" : null);
+    if (why) left.push({ play, why });
+    else go.push(play);
+  }
+  return { go, left };
+}
+
+let localPressed = false;
+addEventListener("pointerdown", () => (localPressed = true), true);
+for (const name of ["pointerup", "pointercancel", "blur"]) addEventListener(name, () => (localPressed = false), true);
+
+function localJobOf(plays) {
+  return {
+    plays: new Map(plays.map((x) => [x.id, x])), results: new Map(), notes: new Map(),
+    count: { sent: 0, already: 0, taken: 0, failed: 0, review: 0 }, uploaded: 0, paused: false, over: false, stopped: false,
+  };
+}
+
+async function sendLocal(plays) {
+  const p = localPage;
+  const job = (localJob = localJobOf(plays));
+  localKept = null;
+  Object.assign(p, { step: "send", tab: null, at: 0 });
+  scroller().scrollTop = 0;
+  render();
+  const res = await fetch(`${BRIDGE}/local/send`, { method: "POST", body: JSON.stringify(plays.map((x) => x.id)) }).catch(() => null);
+  if (res?.ok) return followLocal(job);
+  localJob = null;
+  Object.assign(p, { step: "scan", plays: null, error: "Couldn't start sending them." });
+  render();
+}
+
+async function followLocal(job) {
+  while (localJob === job && !job.over) {
+    const now = await askLocal(`?since=${job.results.size}`).catch(() => null);
+    if (localJob !== job) return;
+    if (now && !now.job) {
+      // the helper started again, what it was sending is gone
+      job.stopped = job.over = true;
+    } else if (now) {
+      for (const [id, result, note] of now.job.results) {
+        job.results.set(id, result);
+        if (note) job.notes.set(id, note);
+        job.count[result]++;
+      }
+      const { paused, stopped, over } = now.job;
+      const uploaded = now.job.uploaded ?? job.results.size;
+      const changed = now.job.results.length > 0 || uploaded !== job.uploaded || paused !== job.paused || stopped !== job.stopped || over !== job.over;
+      Object.assign(job, { uploaded, paused, stopped, over });
+      if (!changed) {
+        await new Promise((r) => setTimeout(r, LOCAL_ASK_MS));
+        continue;
+      }
+    }
+    // a redraw between the press and the release would take the button away, and the click with it
+    while (localPressed) await new Promise((r) => setTimeout(r, 100));
+    if (job.over) break;
+    render();
+    await new Promise((r) => setTimeout(r, LOCAL_ASK_MS));
+  }
+  if (localJob !== job) return;
+  tellLocal("seen");
+  if (localPage) localPage.tab = null;
+  else {
+    const { taken } = job.count;
+    toast({ kind: "local", label: "Local plays", line: localHeadline(job), sub: taken > 0 && `${localPlays(taken)} blocked` });
+    localJob = null;
+  }
+  render();
+}
+
+// a window opened while they're being sent, or after they were
+let localAsked = false;
+async function resumeLocal() {
+  if (localAsked || !snapshot?.localPlays) return;
+  localAsked = true;
+  await pickUpLocal();
+}
+
+async function pickUpLocal() {
+  const now = await askLocal("?plays=1").catch(() => null);
+  if (!now?.job || localJob) return false;
+  localJob = localJobOf(now.job.plays);
+  localKept = null;
+  if (localPage) localPage.step = "send";
+  followLocal(localJob);
+  render();
+  return true;
+}
+
+function localAgain() {
+  return el("button", {
+    class: "link",
+    onclick: () => {
+      Object.assign(localPage, { plays: null, found: {}, at: 0 });
+      scanLocal();
+      render();
+    },
+  }, "Look again");
+}
+
+// the site has them all, or all it's going to get, and is going through them
+const localAllSent = (job) => !job.over && (job.stopped || job.uploaded >= job.plays.size);
+
+function localProgress(job) {
+  return localAllSent(job)
+    ? { n: job.results.size, of: job.uploaded, text: "processed" }
+    : { n: job.uploaded, of: job.plays.size, text: "sent" };
+}
+
+function localHeadline(job) {
+  const { sent } = job.count;
+  if (job.stopped) return `Stopped after ${localPlays(job.uploaded)}`;
+  return sent ? `${localPlays(sent)} now on your profile` : "Nothing new went to your profile";
+}
+
+const BOX_DOODLE = `<svg viewBox="0 0 84 62" width="84" height="62" aria-hidden="true"><g class="ink">
+  <path class="ground" d="M3 58q20-3 40-1t38-1"/>
+  <path class="sheet" d="M24 27 20 8q9-3 17-4l4 22z"/><path class="line" d="M25 13q5-1.5 9-2M26.5 18.5q5-1.5 9-2"/>
+  <path class="sheet" d="M41 27 45 5q8 .5 15 3l-5 20z"/><path class="line" d="M48.5 11.5q5 .5 7.5 1.5M47.5 17q5 .5 7 1.5"/>
+  <path class="side" d="M15 26q27 2.5 54-.5-.5 16-1.5 31-26 2-51 .5-1.5-15-1.5-31z"/>
+  <path class="flap" d="M15 26q-6 4-10 10 5 1.5 10.5 1.5M69 25.5q6 4 10.5 9.5-5 2-11 2"/>
+  <path class="tape" d="M42 27.5q.5 5 0 9"/>
+</g></svg>`;
+
+function boxDoodle() {
+  const node = el("span", { class: "local-box" });
+  node.innerHTML = BOX_DOODLE;
+  return node;
+}
+
+function localRow(play, note, cls = "", act = null) {
+  const diff = diffName(play.keys, play.version);
+  const mods = modList(play.mods);
+  return el("li", { class: `local-row ${cls}` },
+    el("div", { class: "text" },
+      el("span", { class: "title", title: `${play.artist} - ${play.title}` }, play.title),
+      el("div", { class: "facts" },
+        diff && el("span", {}, diff),
+        mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: play.rate }))),
+        play.accuracy != null && el("span", {}, pct(play.accuracy))),
+      note && el("span", { class: "reason" }, note)),
+    el("div", { class: "side" }, el("span", { class: "when" }, localDate(play.at)), act));
+}
+
+// kept across redraws, so what's typed and the caret stay
+function localSearch(p) {
+  return (p.field ??= el("input", {
+    class: "board-search local-search", type: "search", spellcheck: "false", placeholder: "Search plays", "aria-label": "Search plays",
+    oninput: (ev) => {
+      p.q = ev.target.value.trim().toLowerCase();
+      p.at = 0;
+      render();
+    },
+  }));
+}
+
+const localFound = (p, play) => !p.q || `${play.artist} ${play.title} ${play.version}`.toLowerCase().includes(p.q);
+
+function localLeave(p, play) {
+  const out = p.out.has(play.id);
+  return el("button", {
+    class: "link", "aria-label": `${out ? "Put back" : "Leave out"} ${play.title}`,
+    onclick: () => {
+      if (!p.out.delete(play.id)) p.out.add(play.id);
+      render();
+    },
+  }, out ? "Put back" : "Leave out");
+}
+
+// everything a search found at once, or back everything that was left out by hand
+function localLeaveAll(p, plays, back) {
+  return el("button", {
+    class: "link local-all",
+    onclick: () => {
+      for (const play of plays) back ? p.out.delete(play.id) : p.out.add(play.id);
+      p.at = 0;
+      render();
+    },
+  }, `${back ? "Put back" : "Leave out"} all ${localCount(plays.length)}`);
+}
+
+function localList(rows, draw) {
+  const p = localPage;
+  const pages = Math.max(1, Math.ceil(rows.length / LOCAL_ROWS));
+  p.at = Math.max(0, Math.min(p.at, pages - 1));
+  const from = p.at * LOCAL_ROWS;
+  const turn = (by) => () => {
+    p.at += by;
+    render();
+  };
+  const shown = rows.slice(from, from + LOCAL_ROWS).map(draw);
+  return [
+    el("ul", { class: "local-rows" }, shown),
+    pages > 1 && el("div", { class: "pager" },
+      el("button", { class: "link", disabled: p.at === 0, onclick: turn(-1) }, "Previous"),
+      el("span", {}, `${localCount(from + 1)}–${localCount(from + shown.length)} of ${localCount(rows.length)}`),
+      el("button", { class: "link", disabled: p.at === pages - 1, onclick: turn(1) }, "Next")),
+  ];
+}
+
+function localTabs(tabs, current) {
+  return el("div", { class: "local-tabs" }, segs(tabs.map(([key, text, n]) => [key, `${text} ${localCount(n)}`]), current, (key) => {
+    localPage.tab = key;
+    localPage.at = 0;
+    render();
+  }, "Plays"));
+}
+
+const localFact = (label, value, cls = "") => el("div", { class: `local-fact ${cls}` }, el("span", {}, label), el("b", {}, value));
+
+// only the default folders are known until the game has been open, so one installed elsewhere isn't seen
+function localUnseen(p) {
+  const unseen = LOCAL_GAMES.filter(([g]) => p.found[g] == null).map(([, name]) => name);
+  if (!unseen.length) return null;
+  if (unseen.length === LOCAL_GAMES.length) return "If osu! is installed somewhere else, open it and look again.";
+  return `${unseen[0]} wasn't found. If you play it, open it and look again.`;
+}
+
+function localScan(p) {
+  const games = LOCAL_GAMES.filter(([g]) => p.found[g] != null);
+  const none = p.plays && !p.plays.length;
+  const nowhere = none && !games.length;
+  return [
+    el("p", { class: "say" }, p.error ?? (nowhere ? "osu! wasn't found." : none ? "No saved plays found." : "Looking for your plays…")),
+    none && el("p", { class: "lead" }, nowhere ? localUnseen(p) : "osu! has no mania plays saved on this computer."),
+    none && !nowhere && localUnseen(p) && el("p", { class: "caption" }, localUnseen(p)),
+    !none && el("div", { class: "local-facts" }, games.map(([g, name]) => localFact(name, localPlays(p.found[g])))),
+    (p.error || none) && el("button", { class: "key go local-again", onclick: () => { scanLocal(); render(); } }, "Look again"),
+    boxDoodle(),
+  ];
+}
+
+function localNameRow(p, n) {
+  const on = n.account || p.mine.has(n.key);
+  const open = p.peek === n.key;
+  const first = localDate(n.plays.at(-1).at);
+  const last = localDate(n.plays[0].at);
+  return el("li", { class: `local-name${on ? " on" : ""}` },
+    el("button", {
+      class: "pick", "aria-pressed": String(on), disabled: n.account,
+      onclick: () => {
+        if (!p.mine.delete(n.key)) p.mine.add(n.key);
+        render();
+      },
+    },
+      inkIcon("check", TICK_GLYPH),
+      el("span", { class: "text" },
+        el("span", { class: "title" }, n.name || "No name"),
+        el("span", { class: "line" }, n.account ? "Your account" : first === last ? first : `${first} to ${last}`)),
+      el("span", { class: "count" }, localPlays(n.plays.length))),
+    !n.account && el("button", {
+      class: "link", "aria-expanded": String(open), "aria-label": `Plays as ${n.name || "no name"}`,
+      onclick: () => {
+        p.peek = open ? null : n.key;
+        render();
+      },
+    }, open ? "Hide" : "See plays"),
+    open && el("ul", { class: "local-rows" }, n.plays.slice(0, 4).map((x) => localRow(x))));
+}
+
+// a name with a play or two is mostly someone whose replay was watched or saved here
+const LOCAL_FEW_PLAYS = 2;
+const LOCAL_NAME_ROWS = 4;
+
+function localNameChip(p, n) {
+  const open = p.peek === n.key;
+  const ticked = p.mine.has(n.key);
+  return el("button", {
+    class: `local-chip${ticked ? " on" : ""}${open ? " open" : ""}`, "aria-expanded": String(open),
+    "aria-label": `Plays as ${n.name || "no name"}${ticked ? ", ticked" : ""}`,
+    onclick: () => {
+      p.peek = open ? null : n.key;
+      render();
+    },
+  }, n.name || "No name", n.plays.length > 1 && el("span", {}, localCount(n.plays.length)));
+}
+
+function localOtherNames(p, names) {
+  const ticked = names.filter((n) => p.mine.has(n.key)).length;
+  const open = p.others && names.find((n) => p.peek === n.key);
+  return el("div", { class: "local-others" },
+    el("button", {
+      class: "link", "aria-expanded": String(!!p.others),
+      onclick: () => {
+        p.others = !p.others;
+        render();
+      },
+    }, p.others ? "Hide the other names" : `${localCount(names.length)} other names${ticked ? `, ${localCount(ticked)} ticked` : ""}`),
+    p.others && el("div", { class: "local-chips" }, names.map((n) => localNameChip(p, n))),
+    open && el("ul", { class: "local-names" }, localNameRow(p, open)));
+}
+
+function localNamesStep(p) {
+  const names = localNames(p);
+  const often = names.filter((n, i) => n.account || (n.plays.length > LOCAL_FEW_PLAYS && i < LOCAL_NAME_ROWS));
+  const rest = names.filter((n) => !often.includes(n));
+  // folding away one or two saves nothing
+  const rows = often.length + rest.length <= LOCAL_NAME_ROWS ? names : often;
+  return [
+    el("p", { class: "say" }, "Which of these are you?"),
+    el("p", { class: "lead" }, "Some plays here are under other names. Tick only the ones you played under."),
+    el("div", { class: "local-cols" },
+      el("div", { class: "local-main" },
+        el("ul", { class: "local-names" }, rows.map((n) => localNameRow(p, n))),
+        rows !== names && localOtherNames(p, rest)),
+      el("div", { class: "local-side" },
+        el("p", { class: "caption" }, "Plays under the names you leave out aren't sent."),
+        el("div", { class: "local-go" },
+          el("button", {
+            class: "primary",
+            onclick: () => {
+              Object.assign(p, { step: "review", tab: null, at: 0 });
+              scroller().scrollTop = 0;
+              render();
+            },
+          }, "Continue"),
+          boxDoodle()))),
+  ];
+}
+
+function localReview(p) {
+  const { go, left } = localSplit(p);
+  const tab = p.tab ?? (go.length ? "go" : "left");
+  const others = localNames(p).filter((n) => !n.account);
+  const mine = [snapshot.connection.username, ...others.filter((n) => p.mine.has(n.key)).map((n) => n.name || "No name")];
+  const rows = tab === "left"
+    ? left.filter((x) => localFound(p, x.play))
+    : go.filter((x) => localFound(p, x)).map((play) => ({ play }));
+  const row = ({ play, why }) => localRow(play, why && LOCAL_LEFT[why](play), "", (!why || why === "you") && localLeave(p, play));
+  const all = (tab === "left" ? rows.filter((x) => x.why === "you") : p.q ? rows : []).map((x) => x.play);
+  const groups = Object.keys(LOCAL_LEFT_GROUPS).map((why) => [why, left.filter((x) => x.why === why).length]).filter(([, n]) => n);
+  return [
+    el("p", { class: "say" }, go.length ? `${localPlays(go.length)} to send` : "No plays to send."),
+    el("div", { class: "local-cols" },
+      el("div", { class: "local-side" },
+        el("div", { class: "local-facts" },
+          LOCAL_GAMES.map(([g, name]) => [name, go.filter((x) => x.client === g).length]).filter(([, n]) => n).map(([name, n]) => localFact(name, localCount(n))),
+          others.length > 0 && el("div", { class: "local-fact" },
+            el("span", {}, "Played as ", el("b", {}, mine.join(", "))),
+            el("button", { class: "link", onclick: () => { p.step = "names"; render(); } }, "Change"))),
+        go.length > 0 && el("p", { class: "caption" }, "Each one goes with its replay and map. It can take a while, and you can keep playing meanwhile."),
+        localUnseen(p) && el("p", { class: "caption" }, localUnseen(p)),
+        el("div", { class: "local-go" },
+          go.length > 0 && el("button", { class: "primary", onclick: () => sendLocal(go) }, `Send ${localPlays(go.length)}`),
+          localAgain(),
+          boxDoodle())),
+      el("div", { class: "local-main" },
+        localTabs([["go", "To send", go.length], ["left", "Left out", left.length]], tab),
+        tab === "left" && groups.length > 1 && el("p", { class: "local-why" }, groups.map(([why, n]) => el("span", {}, `${LOCAL_LEFT_GROUPS[why]} `, el("b", {}, localCount(n))))),
+        p.plays.length > LOCAL_ROWS && localSearch(p),
+        all.length > 1 && localLeaveAll(p, all, tab === "left"),
+        rows.length ? localList(rows, row) : el("p", { class: "caption" }, p.q ? "No plays match." : tab === "left" ? "Nothing is left out." : "Nothing to send."))),
+  ];
+}
+
+function localBar(job) {
+  const { n, of } = localProgress(job);
+  return el("div", {
+    class: `local-bar${job.paused && !localAllSent(job) ? " paused" : ""}`, role: "progressbar", "aria-label": localAllSent(job) ? "Local plays processed" : "Local plays sent",
+    "aria-valuemin": 0, "aria-valuemax": of, "aria-valuenow": n,
+  }, el("i", { style: `width: ${of ? (100 * n) / of : 0}%` }));
+}
+
+// the plays stay in the order they go and are marked where they are, so nothing moves while it sends
+function localSending() {
+  const job = localJob;
+  const { count } = job;
+  const rest = job.plays.size - job.uploaded;
+  const allSent = localAllSent(job);
+  const { n, of, text } = localProgress(job);
+  const tab = localPage.tab ?? (job.over && count.taken ? "taken" : "all");
+  const tabs = [["all", "All", job.plays.size], ["taken", "Blocked", count.taken], ["review", "Not counted", count.review], ["failed", "Not sent", count.failed]].filter(([key, , n]) => key === "all" || n);
+  const rows = [...job.plays.values()].filter((x) => tab === "all" || job.results.get(x.id) === tab);
+  const row = (play) => {
+    const result = job.results.get(play.id);
+    return localRow(play, tab !== "all" && (job.notes.get(play.id) ?? LOCAL_RESULTS[result]), result, tab === "all" && el("span", { class: "mark" }, LOCAL_MARKS[result]));
+  };
+  const profile = job.over && snapshot.connection.username && `${snapshot.connection.origin}/player/${encodeURIComponent(snapshot.connection.username)}`;
+  const fact = (key, label, cls) => (!job.over || count[key] > 0) && localFact(label, localCount(count[key]), count[key] ? cls : "");
+  return [
+    el("p", { class: "say" }, job.over || (allSent && job.stopped) ? `${localHeadline(job)}.` : allSent ? "Your plays are sent." : job.paused ? "Paused" : "Sending your plays"),
+    !job.over && el("p", { class: "lead" }, allSent
+      ? "Mania Tracker is still going through them, which can take a while. You can close Hashi, the results will be here when you open it again."
+      : "You can keep playing, plays you finish now go first. If you close Hashi, the rest go the next time it's open."),
+    el("div", { class: "local-cols" },
+      el("div", { class: "local-side" },
+        !job.over && [
+          localBar(job),
+          el("p", { class: "local-left" }, el("b", {}, `${localCount(n)} of ${localCount(of)} ${text}`)),
+        ],
+        el("div", { class: "local-facts" },
+          fact("sent", "On your profile", "good"),
+          fact("already", "Already tracked", ""),
+          fact("taken", "Blocked", "bad"),
+          (job.over || count.review > 0) && fact("review", "Not counted", ""),
+          fact("failed", "Couldn't be sent", "warn"),
+          job.stopped && rest > 0 && localFact("Not sent yet", localCount(rest))),
+        el("div", { class: "local-go" },
+          job.over
+            ? job.stopped
+              ? el("button", { class: "key go", onclick: () => { localJob = null; openLocal(localPage.from); } }, "Start again")
+              : profile && el("a", { class: "link", href: profile, target: "_blank", rel: "noreferrer" }, "Your profile on Mania Tracker")
+            : !allSent && [
+                el("button", {
+                  class: `key${job.paused ? " go" : ""}`,
+                  onclick: () => {
+                    job.paused = !job.paused;
+                    tellLocal(job.paused ? "pause" : "resume");
+                    render();
+                  },
+                }, job.paused ? "Resume" : "Pause"),
+                el("button", { class: "link", onclick: () => tellLocal("stop") }, "Stop"),
+              ],
+          boxDoodle())),
+      el("div", { class: "local-main" },
+        localTabs(tabs, tab),
+        localList(rows, row))),
+  ];
+}
+
+function localView() {
+  const p = localPage;
+  return el("div", { class: "settings local" },
+    el("div", { class: "head" },
+      el("p", { class: "group" }, "Local plays"),
+      el("button", { class: "link back", onclick: closeLocal }, p.from === "plays" ? "Back to plays" : "Back to settings")),
+    p.step === "send" ? localSending() : !p.plays?.length ? localScan(p) : p.step === "names" ? localNamesStep(p) : localReview(p));
+}
+
+function localSetting() {
+  if (!snapshot.localPlays) return null;
+  return el("div", { class: "setting" },
+    el("div", { class: "text" },
+      el("span", { class: "title" }, "Local plays"),
+      el("span", { class: "line" }, localRunning()
+        ? `${localCount(localProgress(localJob).n)} of ${localCount(localProgress(localJob).of)} ${localProgress(localJob).text}.`
+        : "Sends the plays osu! already has saved on this computer.")),
+    el("button", { class: "key go", onclick: () => openLocal() }, localRunning() ? "Open" : "Find them"));
+}
+
+// over the plays while local ones are still going
+function localStrip() {
+  if (!localRunning()) return null;
+  const { n, of, text } = localProgress(localJob);
+  return el("button", { class: "local-strip", onclick: () => openLocal("plays") },
+    el("span", { class: "title" }, localAllSent(localJob) ? "Local plays sent" : localJob.paused ? "Local plays paused" : "Sending local plays"),
+    el("span", { class: "count" }, `${localCount(n)} of ${localCount(of)} ${text}`),
+    localBar(localJob));
+}

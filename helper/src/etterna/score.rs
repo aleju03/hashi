@@ -420,6 +420,7 @@ pub(crate) async fn finished(b: &Arc<Bridge>, eval: Value, since_ms: i64) {
             poll_delay: None,
             held_from: None,
             on_hold: false,
+            local: false,
             practice: false,
             kept,
             live,

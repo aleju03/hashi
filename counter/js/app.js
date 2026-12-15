@@ -144,7 +144,7 @@ function home(c, host) {
       && el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect again"),
     helperDown && el("p", { class: "status warn" }, "Lost Hashi's helper. Reconnecting."),
     settingsOpen
-      ? ettPage ? etternaView() : settings(c, host, reconnect)
+      ? ettPage ? etternaView() : localPage ? localView() : settings(c, host, reconnect)
       : notesOpen
         ? notesView()
       : reportOpen
@@ -165,7 +165,7 @@ function home(c, host) {
         ? trainerView()
       : analysis
         ? analysisView()
-      : [pickedMap(), snapshot.plays.length
+      : [localStrip(), pickedMap(), snapshot.plays.length
         ? playList(snapshot.plays)
         : el("div", { class: "nothing" },
             el("p", { class: "say" }, snapshot.sendPlays ? "No plays yet." : "Sending plays is off."),
@@ -247,8 +247,8 @@ function draw() {
 
   if (atHome) {
     app.append(el("div", { class: "ground" }, home(c, host), shore(settingsOpen && !c.supporter, sentBottle())));
-    const view = settingsOpen ? (ettPage ? "etterna" : "settings") : notesOpen ? "notes" : reportOpen ? "report" : goalsOpen ? "goals" : profilePage ? "profile" : skinPage ? "skin" : cutter ? "cut" : board ? "board" : maker ? "maker" : trainer ? "trainer" : analysis ? `analysis ${analysis.id}` : "plays";
-    document.documentElement.classList.toggle("roomy", !!(analysis || skinPage || cutter || (settingsOpen && ettPage)) && ROOMY.matches);
+    const view = settingsOpen ? (ettPage ? "etterna" : localPage ? "local" : "settings") : notesOpen ? "notes" : reportOpen ? "report" : goalsOpen ? "goals" : profilePage ? "profile" : skinPage ? "skin" : cutter ? "cut" : board ? "board" : maker ? "maker" : trainer ? "trainer" : analysis ? `analysis ${analysis.id}` : "plays";
+    document.documentElement.classList.toggle("roomy", !!(analysis || skinPage || cutter || (settingsOpen && (ettPage || localPage))) && ROOMY.matches);
     if (view !== shownView) (document.documentElement.classList.contains("framed") ? app : document.scrollingElement).scrollTop = 0;
     shownView = view;
     fitPage();
@@ -358,6 +358,7 @@ function listen() {
     helperDown = false;
     showTitlebar();
     render();
+    resumeLocal();
   };
   events.addEventListener("live", (ev) => {
     if (!snapshot) return;
