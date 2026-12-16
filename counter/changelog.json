@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.2.7",
+    "date": "2026-12-16",
+    "changes": [
+      { "kind": "new", "text": "Rates and cuts now use the ogg format to save disk space" }
+    ]
+  },
+  {
     "version": "1.2.6",
     "date": "2026-12-14",
     "changes": [
