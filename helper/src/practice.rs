@@ -12,7 +12,7 @@ use crate::{log, Bridge};
 // also tells a practice map apart if practice.json is gone
 pub(crate) const MARK: &str = "Hashi practice";
 const LIST_FILE: &str = "practice.json";
-const AUDIO_FILE: &str = "audio.wav";
+const AUDIO_FILE: &str = "audio.ogg";
 const START_SILENCE_MS: f64 = 1000.0;
 const GAP_MS: f64 = 1000.0;
 // each repeat's music comes in over this, so it doesn't pop in
@@ -330,8 +330,8 @@ fn render(item: &Item, replay: &[u8], chart: &[u8], lazer: bool, audio: &Path, b
     let deflated = zip::write::SimpleFileOptions::default();
     zip.start_file(format!("{name}.osu"), deflated).map_err(|e| e.to_string())?;
     zip.write_all(osu.as_bytes()).map_err(|e| e.to_string())?;
-    zip.start_file(AUDIO_FILE, deflated).map_err(|e| e.to_string())?;
-    out.write_wav(&pcm, &mut zip).map_err(|e| e.to_string())?;
+    zip.start_file(AUDIO_FILE, stored).map_err(|e| e.to_string())?;
+    out.write_ogg(&pcm, &mut zip).map_err(|e| e.to_string())?;
     if let (Some(bg), Some(n)) = (background, &bg_name) {
         if let Ok(bytes) = std::fs::read(bg) {
             zip.start_file(n, stored).map_err(|e| e.to_string())?;
@@ -541,26 +541,16 @@ impl Mix {
         self.frames += n;
     }
 
-    pub(crate) fn write_wav(&self, src: &Pcm, w: &mut impl std::io::Write) -> std::io::Result<()> {
+    pub(crate) fn write_ogg(&self, src: &Pcm, w: impl std::io::Write) -> std::io::Result<()> {
         let ch = self.channels;
-        w.write_all(&wav_header(self.rate, ch, self.frames))?;
-
-        let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
-        let mut put = |w: &mut dyn std::io::Write, s: f32| -> std::io::Result<()> {
-            buf.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-            if buf.len() >= 1 << 16 {
-                w.write_all(&buf)?;
-                buf.clear();
-            }
-            Ok(())
-        };
+        let mut ogg = Ogg::new(self.rate, ch, w)?;
         let per_ms = self.rate as f64 / 1000.0;
         let fade_in = ((FADE_IN_MS * per_ms) as usize).max(1);
         for part in &self.parts {
             match *part {
                 Part::Silence(n) => {
                     for _ in 0..n * ch {
-                        put(w, 0.0)?;
+                        ogg.push(0.0)?;
                     }
                 }
                 Part::Stretched { frames: n, factor, fade_from } => {
@@ -575,33 +565,73 @@ impl Mix {
                         for c in 0..ch {
                             let a = src.samples.get(k * ch + c).copied().unwrap_or(0.0);
                             let b = src.samples.get((k + 1) * ch + c).copied().unwrap_or(a);
-                            put(w, (a + (b - a) * frac) * gain)?;
+                            ogg.push((a + (b - a) * frac) * gain)?;
                         }
                     }
                 }
             }
         }
-        w.write_all(&buf)
+        ogg.finish()
     }
 }
 
-// 16-bit PCM, which every osu! plays
-pub(crate) fn wav_header(rate: u32, channels: usize, frames: usize) -> Vec<u8> {
-    let data_len = (frames * channels * 2) as u32;
-    let mut head = Vec::with_capacity(44);
-    head.extend_from_slice(b"RIFF");
-    head.extend_from_slice(&(36 + data_len).to_le_bytes());
-    head.extend_from_slice(b"WAVEfmt ");
-    head.extend_from_slice(&16u32.to_le_bytes());
-    head.extend_from_slice(&1u16.to_le_bytes());
-    head.extend_from_slice(&(channels as u16).to_le_bytes());
-    head.extend_from_slice(&rate.to_le_bytes());
-    head.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
-    head.extend_from_slice(&(channels as u16 * 2).to_le_bytes());
-    head.extend_from_slice(&16u16.to_le_bytes());
-    head.extend_from_slice(b"data");
-    head.extend_from_slice(&data_len.to_le_bytes());
-    head
+// frames per block handed to the encoder
+const OGG_BLOCK: usize = 4096;
+
+// Ogg Vorbis, a tenth of a WAV's size. Not MP3, whose encoder puts silence ahead of the song and moves it off the notes
+pub(crate) struct Ogg<W: std::io::Write> {
+    enc: vorbis_rs::VorbisEncoder<W>,
+    ch: usize,
+    // interleaved, waiting for a whole block
+    buf: Vec<f32>,
+}
+
+impl<W: std::io::Write> Ogg<W> {
+    pub(crate) fn new(rate: u32, channels: usize, w: W) -> std::io::Result<Self> {
+        use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
+        let hz = std::num::NonZeroU32::new(rate).ok_or_else(|| std::io::Error::other("no sample rate"))?;
+        let ch = u8::try_from(channels).ok().and_then(std::num::NonZeroU8::new).ok_or_else(|| std::io::Error::other("no channels or too many"))?;
+        let enc = VorbisEncoderBuilder::new_with_serial(hz, ch, w, rand::random())
+            .bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr { target_quality: 0.6 })
+            .build()
+            .map_err(std::io::Error::other)?;
+        Ok(Ogg { enc, ch: channels, buf: Vec::with_capacity(2 * OGG_BLOCK * channels) })
+    }
+
+    // interleaved samples, any number of them
+    pub(crate) fn put(&mut self, s: &[f32]) -> std::io::Result<()> {
+        self.buf.extend(s.iter().map(|x| x.clamp(-1.0, 1.0)));
+        self.encode_full()
+    }
+
+    pub(crate) fn push(&mut self, s: f32) -> std::io::Result<()> {
+        self.buf.push(s.clamp(-1.0, 1.0));
+        self.encode_full()
+    }
+
+    fn encode_full(&mut self) -> std::io::Result<()> {
+        if self.buf.len() >= OGG_BLOCK * self.ch {
+            self.encode()?;
+        }
+        Ok(())
+    }
+
+    fn encode(&mut self) -> std::io::Result<()> {
+        let whole = self.buf.len() / self.ch * self.ch;
+        if whole == 0 {
+            return Ok(());
+        }
+        let planes: Vec<Vec<f32>> = (0..self.ch).map(|c| self.buf[c..whole].iter().step_by(self.ch).copied().collect()).collect();
+        self.enc.encode_audio_block(&planes).map_err(std::io::Error::other)?;
+        self.buf.drain(..whole);
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> std::io::Result<()> {
+        self.encode()?;
+        self.enc.finish().map_err(std::io::Error::other)?;
+        Ok(())
+    }
 }
 
 // from and to are map milliseconds
@@ -785,11 +815,12 @@ mod tests {
         let osu_name = names.iter().find(|n| n.ends_with(".osu")).unwrap().clone();
         let mut osu = String::new();
         zip.by_name(&osu_name).unwrap().read_to_string(&mut osu).unwrap();
-        let mut wav = vec![];
-        zip.by_name(super::AUDIO_FILE).unwrap().read_to_end(&mut wav).unwrap();
-        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap()) as f64;
-        let ch = u16::from_le_bytes(wav[22..24].try_into().unwrap()) as f64;
-        let wav_ms = (wav.len() - 44) as f64 / 2.0 / ch / rate * 1000.0;
+        let mut ogg = vec![];
+        zip.by_name(super::AUDIO_FILE).unwrap().read_to_end(&mut ogg).unwrap();
+        let song = out.join("song.ogg");
+        std::fs::write(&song, &ogg).unwrap();
+        let back = super::decode(&song, 0.0, f64::INFINITY).unwrap();
+        let audio_ms = back.frames() as f64 * 1000.0 / back.rate as f64;
 
         let parsed = crate::beatmap::parse_chart(&osu).unwrap();
         assert_eq!(crate::replays::md5_hex(osu.as_bytes()), p.md5);
@@ -812,8 +843,8 @@ mod tests {
         println!("stretch length: {:.0} ms at 85%, {:.0} ms at 100% (ratio {:.3})", slow, full, full / slow);
         assert!((full / slow - 0.85).abs() < 0.01);
         let last_end = p.repeats.last().unwrap().end;
-        println!("audio {:.0} ms, last note by {:.0} ms", wav_ms, last_end);
-        assert!(wav_ms > last_end);
+        println!("audio {:.0} ms, last note by {:.0} ms", audio_ms, last_end);
+        assert!(audio_ms > last_end);
         let reds = osu.lines().filter(|l| l.ends_with(",1,0")).count();
         println!("timing lines: {} ({} red)", osu.lines().skip_while(|l| *l != "[TimingPoints]").skip(1).take_while(|l| !l.is_empty()).count(), reds);
     }

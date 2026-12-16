@@ -110,19 +110,19 @@ mod tests {
             f[2] = (f[2].parse::<i64>().unwrap() + 1000).to_string();
             f.join(",") + "\n"
         }).collect::<String>());
-        let dir = add_in(&root, &origin, &made, 1000.0, Audio::Bytes("hashi-cut.wav", b"RIFF"), Some(("bg.jpg".into(), vec![1, 2])), true).unwrap();
+        let dir = add_in(&root, &origin, &made, 1000.0, Audio::Bytes("hashi-cut.ogg", b"OggS"), Some(("bg.jpg".into(), vec![1, 2])), true).unwrap();
         assert_eq!(dir, root.join("Songs/Hashi/a - t [Hard cut 0_00-0_02]"));
         let file = dir.join("a - t [Hard cut 0_00-0_02].ssc");
         let back = std::fs::read_to_string(&file).unwrap();
-        assert!(back.contains("#MUSIC:hashi-cut.wav;") && back.contains("#BACKGROUND:bg.jpg;") && back.contains("#DESCRIPTION:Hard cut 0 00-0 02;") && back.contains("#OFFSET:-1.500000;"), "{back}");
+        assert!(back.contains("#MUSIC:hashi-cut.ogg;") && back.contains("#BACKGROUND:bg.jpg;") && back.contains("#DESCRIPTION:Hard cut 0 00-0 02;") && back.contains("#OFFSET:-1.500000;"), "{back}");
         let again = super::super::chart::to_osu(&back, "ssc", &super::super::chart::Wanted { keys: 4, difficulty: "Edit", meter: 9 }).unwrap();
         let notes = |o: &str| o.split("[HitObjects]").nth(1).unwrap().split("\n\n").next().unwrap().trim_end().to_string();
         assert_eq!(notes(&made), notes(&again));
         assert!(is_cut(&file));
         // made again, it replaces itself; a folder Hashi didn't make is left alone
-        add_in(&root, &origin, &made, 1000.0, Audio::Bytes("hashi-cut.wav", b"RIFF"), None, true).unwrap();
+        add_in(&root, &origin, &made, 1000.0, Audio::Bytes("hashi-cut.ogg", b"OggS"), None, true).unwrap();
         std::fs::remove_file(dir.join(MARKER)).unwrap();
-        assert!(add_in(&root, &origin, &made, 1000.0, Audio::Bytes("hashi-cut.wav", b"RIFF"), None, true).is_err());
+        assert!(add_in(&root, &origin, &made, 1000.0, Audio::Bytes("hashi-cut.ogg", b"OggS"), None, true).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

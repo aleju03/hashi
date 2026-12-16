@@ -10,7 +10,7 @@ use crate::{log, Bridge};
 
 // what cuts were called before, see practice::is_practice
 pub(crate) const MARK: &str = "Hashi cut";
-const AUDIO_FILE: &str = "hashi-cut.wav";
+const AUDIO_FILE: &str = "hashi-cut.ogg";
 const START_SILENCE_MS: f64 = 1000.0;
 const LEAD_MS: f64 = 1500.0;
 const HOLD_MS: f64 = 500.0;
@@ -514,8 +514,8 @@ fn render(text: &str, src: &Source, from: f64, to: f64, name: Option<&str>, c: &
     let deflated = zip::write::SimpleFileOptions::default();
     zip.start_file(format!("{name}.osu"), deflated).map_err(|e| bad(&e))?;
     zip.write_all(osu.as_bytes()).map_err(|e| bad(&e))?;
-    zip.start_file(AUDIO_FILE, deflated).map_err(|e| bad(&e))?;
-    mix.write_wav(&pcm, &mut zip).map_err(|e| bad(&e))?;
+    zip.start_file(AUDIO_FILE, stored).map_err(|e| bad(&e))?;
+    mix.write_ogg(&pcm, &mut zip).map_err(|e| bad(&e))?;
     if let Some((n, bytes)) = &bg {
         zip.start_file(n, stored).map_err(|e| bad(&e))?;
         zip.write_all(bytes).map_err(|e| bad(&e))?;
@@ -622,15 +622,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hashi-cut-changes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let map = "osu file format v14\n\n[General]\nAudioFilename: song.wav\nMode: 3\n\n[Metadata]\nVersion:Hard\n\n[Difficulty]\nHPDrainRate:8\nCircleSize:4\nOverallDifficulty:8\n\n\
+        let map = "osu file format v14\n\n[General]\nAudioFilename: song.ogg\nMode: 3\n\n[Metadata]\nVersion:Hard\n\n[Difficulty]\nHPDrainRate:8\nCircleSize:4\nOverallDifficulty:8\n\n\
             [TimingPoints]\n0,400,4,1,0,60,1,0\n\n[HitObjects]\n64,192,2000,1,0,0:0:0:0:\n64,192,2400,1,0,0:0:0:0:\n64,192,2800,1,0,0:0:0:0:\n64,192,9000,1,0,0:0:0:0:\n";
         let chart = dir.join("map.osu");
         std::fs::write(&chart, map).unwrap();
-        let audio = dir.join("song.wav");
-        let frames = 44100 * 12;
-        let mut wav = crate::practice::wav_header(44100, 1, frames);
-        wav.resize(wav.len() + frames * 2, 0);
-        std::fs::write(&audio, wav).unwrap();
+        let audio = dir.join("song.ogg");
+        let mut ogg = crate::practice::Ogg::new(44100, 1, std::fs::File::create(&audio).unwrap()).unwrap();
+        ogg.put(&vec![0.0; 44100 * 12]).unwrap();
+        ogg.finish().unwrap();
         let src = Source { md5: String::new(), chart, audio, background: None, lazer: false, etterna: None };
         let c = crate::rate::Changes { rate: 1.0, keep_pitch: true, full_ln: Some(crate::rate::Gap::Snap(4.0)), od: Some(9.0), hp: None };
         let made = render(map, &src, 2000.0, 3000.0, None, &c, &dir).unwrap();

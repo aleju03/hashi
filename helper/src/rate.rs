@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::beatmap::parse_int;
 use crate::cut::{number, Source};
-use crate::practice::{decode, general_value, sanitize, wav_header, Pcm};
+use crate::practice::{decode, general_value, sanitize, Ogg, Pcm};
 use crate::log;
 
 pub(crate) const SLOWEST: f64 = 0.5;
@@ -162,7 +162,7 @@ fn render(text: &str, src: &Source, c: &Changes, name: Option<&str>) -> Result<(
     };
     let song = src.audio.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "audio".into());
     // at 1x the song is the map's own
-    let audio_file = (rate != 1.0).then(|| sanitize(&format!("{song}{}.wav", rate_name(rate, c.keep_pitch).to_lowercase())));
+    let audio_file = (rate != 1.0).then(|| sanitize(&format!("{song}{}.ogg", rate_name(rate, c.keep_pitch).to_lowercase())));
     let osu = rewrite(text, rate, &version, audio_file.as_deref(), c.od, c.hp);
     // after the rate, so a gap in ms is that long in the game
     let osu = match c.full_ln {
@@ -447,8 +447,8 @@ fn events(text: &str, rate: f64) -> String {
 
 fn write_audio(pcm: &Pcm, rate: f64, keep_pitch: bool, w: &mut impl std::io::Write) -> std::io::Result<()> {
     let frames = (pcm.frames() as f64 / rate).round() as usize;
-    w.write_all(&wav_header(pcm.rate, pcm.channels, frames))?;
-    let mut sink = Sink { w, left: frames * pcm.channels, buf: Vec::with_capacity(1 << 16) };
+    let ch = pcm.channels.max(1);
+    let mut sink = Sink { ogg: Ogg::new(pcm.rate, ch, w)?, left: frames * ch };
     produce(pcm, rate, keep_pitch, |s| sink.put(s))?;
     sink.finish()
 }
@@ -474,24 +474,17 @@ pub(crate) fn changed(pcm: &Pcm, rate: f64, keep_pitch: bool) -> Pcm {
     Pcm { rate: pcm.rate, channels: pcm.channels, samples }
 }
 
-// takes exactly the header's length, padding with silence
-struct Sink<'a, W: std::io::Write> {
-    w: &'a mut W,
+// takes exactly `left` samples, padding with silence
+struct Sink<W: std::io::Write> {
+    ogg: Ogg<W>,
     left: usize,
-    buf: Vec<u8>,
 }
 
-impl<W: std::io::Write> Sink<'_, W> {
+impl<W: std::io::Write> Sink<W> {
     fn put(&mut self, s: &[f32]) -> std::io::Result<bool> {
         let n = s.len().min(self.left);
-        for &x in &s[..n] {
-            self.buf.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-        }
+        self.ogg.put(&s[..n])?;
         self.left -= n;
-        if self.buf.len() >= 1 << 16 {
-            self.w.write_all(&self.buf)?;
-            self.buf.clear();
-        }
         Ok(self.left > 0)
     }
 
@@ -500,7 +493,7 @@ impl<W: std::io::Write> Sink<'_, W> {
             let n = self.left.min(4096);
             self.put(&[0.0; 4096][..n])?;
         }
-        self.w.write_all(&self.buf)
+        self.ogg.finish()
     }
 }
 
@@ -695,17 +688,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let chart = dir.join("map.osu");
         std::fs::write(&chart, MAP).unwrap();
-        let audio = dir.join("song.wav");
+        let audio = dir.join("song.ogg");
         let pcm = clicks(44100, &[600.0, 1200.0], 3000.0);
-        let mut wav = Vec::new();
-        write_audio(&pcm, 1.0, true, &mut wav).unwrap();
-        std::fs::write(&audio, wav).unwrap();
+        let mut ogg = Vec::new();
+        write_audio(&pcm, 1.0, true, &mut ogg).unwrap();
+        std::fs::write(&audio, ogg).unwrap();
         let src = Source { md5: String::new(), chart, audio, background: None, lazer: false, etterna: None };
 
         let (version, file, _) = render(MAP, &src, &at(1.5, false), None).unwrap();
         assert_eq!(version, "Insane 1.5x NC");
         assert_eq!(Path::new(&file), dir.join("Someone - Song () [Insane 1.5x NC].osu"));
-        assert!(dir.join("song 1.5x nc.wav").is_file());
+        assert!(dir.join("song 1.5x nc.ogg").is_file());
         // made again, it replaces its own copy
         render(MAP, &src, &at(1.5, false), None).unwrap();
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -752,8 +745,9 @@ mod tests {
         Pcm { rate, channels: 2, samples }
     }
 
-    fn onsets(wav: &[u8], channels: usize, rate: u32) -> Vec<f64> {
-        let s: Vec<f32> = wav[44..].chunks(2 * channels).map(|f| i16::from_le_bytes([f[0], f[1]]) as f32 / 32767.0).collect();
+    fn onsets(pcm: &Pcm) -> Vec<f64> {
+        let rate = pcm.rate;
+        let s: Vec<f32> = pcm.samples.iter().step_by(pcm.channels).copied().collect();
         let mut found = vec![];
         let mut quiet_until = 0;
         for (i, x) in s.iter().enumerate() {
@@ -769,12 +763,14 @@ mod tests {
     fn the_song_stays_on_the_notes() {
         let times: Vec<f64> = (0..40).map(|k| 500.0 + k as f64 * 437.0).collect();
         let pcm = clicks(44100, &times, 18500.0);
+        let file = std::env::temp_dir().join(format!("hashi-rate-notes-{}.ogg", std::process::id()));
         for &(rate, keep) in &[(1.5, true), (1.2, true), (0.75, true), (1.5, false), (0.75, false)] {
-            let mut wav = vec![];
-            write_audio(&pcm, rate, keep, &mut wav).unwrap();
-            let frames = (wav.len() - 44) / 4;
-            assert_eq!(frames, (pcm.frames() as f64 / rate).round() as usize);
-            let heard = onsets(&wav, 2, 44100);
+            let mut ogg = vec![];
+            write_audio(&pcm, rate, keep, &mut ogg).unwrap();
+            std::fs::write(&file, &ogg).unwrap();
+            let back = decode(&file, 0.0, f64::INFINITY).unwrap();
+            assert_eq!(back.frames(), (pcm.frames() as f64 / rate).round() as usize);
+            let heard = onsets(&back);
             assert_eq!(heard.len(), times.len(), "{rate} {keep}");
             let off: Vec<f64> = heard.iter().zip(&times).map(|(h, t)| h - t / rate).collect();
             let worst = off.iter().fold(0.0f64, |m, x| m.max(x.abs()));
@@ -782,6 +778,7 @@ mod tests {
             // a piece of the stretch can land up to half a seek early or late
             assert!(worst < 15.0, "{rate}x keep pitch {keep}: off by {worst:.1} ms");
         }
+        std::fs::remove_file(&file).unwrap();
     }
 
     // makes a rate beside a map on disk:
