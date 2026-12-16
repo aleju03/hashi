@@ -783,7 +783,12 @@ function cutterView() {
         el("span", {}, diffName(m.keys, m.version)),
         el("span", {}, `${c.notes.length} notes`),
         el("span", {}, clock(c.last / 1000)))),
-    other && el("p", { class: "caption cut-other" }, c.ett ? "Another chart is selected in Etterna. " : "Another map is selected in osu!. ", el("button", { class: "link", onclick: openCutter }, "Change that one instead")),
+    other && el("div", { class: "cut-other" },
+      el("div", { class: "cut-other-text" },
+        el("span", { class: "cut-other-label" }, c.ett ? "Selected in Etterna" : "Selected in osu!"),
+        el("span", { class: "cut-other-title" }, selected.title ?? "Unknown"),
+        el("span", { class: "cut-other-diff" }, diffName(selected.keys, selected.version))),
+      el("button", { class: "key", onclick: openCutter }, "Switch to it")),
     c.loading && el("p", { class: "doing" }, el("i", { class: "spinner", style: `animation-delay: -${Date.now() % SPIN_MS}ms` }), "Reading the map"),
     c.error && el("p", { class: "status bad cut-error" }, c.error),
     m && [

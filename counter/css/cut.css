@@ -50,12 +50,51 @@
 }
 
 .cut-other {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   margin: -6px 0 14px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--osu-b4));
 }
 
-.cutter .caption .link {
+.cut-other-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cut-other-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.cut-other-title, .cut-other-diff {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cut-other-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.cut-other-diff {
+  font-size: 12px;
   color: var(--osu-f1);
-  text-decoration: underline;
+}
+
+.cut-other .key {
+  flex-shrink: 0;
 }
 
 .cutter .status {
