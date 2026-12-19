@@ -20,14 +20,14 @@ struct Wanted {
     md5: String,
     rate: f64,
     od: Option<&'static str>,
-    // Invert and Hold Off make another chart, which the site doesn't rate
-    converted: bool,
+    // Invert or Hold Off, which make another chart
+    convert: Option<&'static str>,
 }
 
 fn wanted(b: &Bridge) -> Option<Wanted> {
     let s = b.st();
     let map = s.reader.map.as_ref()?;
-    let mods = map.get("mods").and_then(Value::as_array);
+    let has = |name: &str| map.get("mods").and_then(Value::as_array).is_some_and(|m| m.iter().any(|m| m == name));
     Some(Wanted {
         md5: map.get("md5")?.as_str()?.to_string(),
         rate: map.get("rate").and_then(Value::as_f64).unwrap_or(1.0),
@@ -36,7 +36,7 @@ fn wanted(b: &Bridge) -> Option<Wanted> {
             Some("EZ") => Some("EZ"),
             _ => None,
         },
-        converted: mods.is_some_and(|m| m.iter().any(|m| m == "IN" || m == "HO")),
+        convert: ["HO", "IN"].into_iter().find(|m| has(m)),
     })
 }
 
@@ -45,11 +45,8 @@ pub(crate) async fn selected(b: &Arc<Bridge>, md5: &str) -> (u16, Value) {
     let _one = RUNNING.lock().await;
     let Some(w) = wanted(b).filter(|w| w.md5 == md5) else { return (409, json!({ "error": "Another map is selected now." })) };
     let head = json!({ "md5": w.md5, "rate": w.rate, "od": w.od });
-    if w.converted {
-        return (200, head);
-    }
     let Some(path) = crate::skin::selected_chart(b) else { return (404, json!({ "error": "Couldn't find this map." })) };
-    rated(b, head, &path, w.od).await
+    rated(b, head, &path, w.od, w.convert).await
 }
 
 // the map the rate changer has open, at any rate it can make
@@ -57,7 +54,7 @@ pub(crate) async fn at_rate(b: &Arc<Bridge>, md5: &str, rate: f64) -> (u16, Valu
     let Some(rate) = crate::rate::checked(rate) else { return (400, json!({ "error": crate::rate::RANGE_ERROR })) };
     let Some(src) = crate::cut::source(md5) else { return (404, json!({ "error": "This map isn't open here anymore." })) };
     let _one = RUNNING.lock().await;
-    rated(b, json!({ "md5": md5, "rate": rate, "od": null }), &src.chart, None).await
+    rated(b, json!({ "md5": md5, "rate": rate, "od": null }), &src.chart, None, None).await
 }
 
 // the chart selected in Etterna, turned into the .osu it would be, as Mania Tracker rates it
@@ -135,10 +132,10 @@ fn kept(b: &Bridge, key: &str) -> Option<Value> {
 }
 
 // `head` names the md5 and rate, the file has to match it
-async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<&str>) -> (u16, Value) {
+async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<&str>, convert: Option<&str>) -> (u16, Value) {
     let md5 = head["md5"].as_str().unwrap_or_default().to_string();
     let rate = head["rate"].as_f64().unwrap_or(1.0);
-    let key = format!("{md5}|{rate}|{}", od.unwrap_or(""));
+    let key = format!("{md5}|{rate}|{}|{}", od.unwrap_or(""), convert.unwrap_or(""));
     if let Some(v) = kept(b, &key) {
         return (200, v);
     }
@@ -146,8 +143,45 @@ async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<
     if crate::replays::md5_hex(&bytes) != md5 {
         return (409, json!({ "error": "The map changed." }));
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(m) = convert {
+        let Some(t) = converted(&text, m) else { return (422, json!({ "error": "Couldn't rate this map." })) };
+        text = t;
+    }
     rate_text(b, key, head, text, rate, od, None).await
+}
+
+// the chart lazer's Invert ("IN") or Hold Off ("HO") makes of a map, as a .osu
+fn converted(text: &str, acronym: &str) -> Option<String> {
+    let mut chart = crate::beatmap::parse_chart(text).ok()?;
+    chart.timing_points.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let mods = [crate::judge::Mod { acronym: acronym.into(), seed: None }];
+    let mut notes = crate::judge::apply_mods(&chart.notes, chart.keys, &mods, &chart.timing_points);
+    notes.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.column.cmp(&b.column)));
+    let mut out = String::with_capacity(text.len());
+    let mut section = "";
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') && l.ends_with(']') {
+            section = l;
+        } else if section == "[HitObjects]" {
+            continue;
+        } else if acronym == "IN" && section == "[Events]" && matches!(l.split(',').next().map(str::trim), Some("2" | "Break")) {
+            // Invert clears the breaks
+            continue;
+        }
+        out += line;
+        out.push('\n');
+        if l == "[HitObjects]" {
+            for n in &notes {
+                let x = (n.column * 512 + 256) / chart.keys;
+                let (time, end) = (n.time as i64, n.end_time.round() as i64);
+                // two notes at one time leave no room for a hold
+                out += &if end > time { format!("{x},192,{time},128,0,{end}:0:0:0:0:\n") } else { format!("{x},192,{time},1,0,0:0:0:0:\n") };
+            }
+        }
+    }
+    Some(out)
 }
 
 async fn rate_text(b: &Arc<Bridge>, key: String, head: Value, text: String, rate: f64, od: Option<&str>, exact: Option<Exact>) -> (u16, Value) {
@@ -342,7 +376,25 @@ mod tests {
 
         select(1.0, &["IN"]);
         let (_, inverted) = super::selected(&b, &md5).await;
-        assert!(inverted["msd"].is_null() && inverted["dan"].is_null(), "{inverted}");
+        assert!(inverted["msd"].is_number() && inverted["dan"]["ln"] == true, "{inverted}");
+        select(1.0, &[]);
+        assert_eq!(super::selected(&b, &md5).await.1, one);
+
+        select(1.0, &["HO"]);
+        let (_, hold_off) = super::selected(&b, &md5).await;
+        // no long notes in it, so it's the same chart
+        assert_eq!(hold_off, one);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invert_and_hold_off_make_their_charts() {
+        let text = "osu file format v14\n\n[General]\nMode: 3\n\n[Events]\n2,1500,4000\n\n[Difficulty]\nCircleSize:4\n\n[TimingPoints]\n0,400,4,1,0,100,1,0\n\n[HitObjects]\n448,192,1000,1,0,0:0:0:0:\n64,192,1000,128,0,1300:0:0:0:0:\n64,192,2000,1,0,0:0:0:0:\n448,192,1100,1,0,0:0:0:0:\n64,192,2000,1,0,0:0:0:0:\n";
+        let out = super::converted(text, "IN").unwrap();
+        assert!(!out.contains("1500,4000"));
+        assert!(out.ends_with("[HitObjects]\n64,192,1000,128,0,1900:0:0:0:0:\n448,192,1000,128,0,1050:0:0:0:0:\n64,192,2000,1,0,0:0:0:0:\n"), "{out}");
+        let out = super::converted(text, "HO").unwrap();
+        assert!(out.contains("2,1500,4000"));
+        assert_eq!(out.split_once("[HitObjects]\n").unwrap().1, "64,192,1000,1,0,0:0:0:0:\n448,192,1000,1,0,0:0:0:0:\n448,192,1100,1,0,0:0:0:0:\n64,192,2000,1,0,0:0:0:0:\n64,192,2000,1,0,0:0:0:0:\n");
     }
 }
