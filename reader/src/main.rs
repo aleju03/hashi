@@ -86,13 +86,14 @@ fn main() {
 }
 
 // an Etterna play's notes judged and keys pressed since the last line, on a line of their own:
-// { etterna_events: { reset, judged: [[row, column, offset ms or null]], inputs: [[column, press, seconds]] } },
-// reset when a play starts over
+// { etterna_events: { reset, judged: [[row, column, offset ms or null]], inputs: [[column, press, seconds, nearest
+// note's row, seconds from it]], scale } }, reset when a play starts over
 #[derive(Default)]
 struct EttEvents {
     reset: bool,
     judged: Vec<Value>,
     inputs: Vec<Value>,
+    scale: f32,
     // the chart as played, once a play: per track [row, TapNoteType, length in rows]
     notes: Option<Value>,
 }
@@ -100,7 +101,7 @@ struct EttEvents {
 impl EttEvents {
     fn line(&self) -> Option<String> {
         (self.reset || !self.judged.is_empty() || !self.inputs.is_empty() || self.notes.is_some()).then(|| {
-            let mut v = json!({ "reset": self.reset, "judged": self.judged, "inputs": self.inputs });
+            let mut v = json!({ "reset": self.reset, "judged": self.judged, "inputs": self.inputs, "scale": self.scale });
             if let Some(n) = &self.notes {
                 v["notes"] = n.clone();
             }
@@ -173,6 +174,7 @@ fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) 
                         (judged, inputs, notes_read) = (0, 0, false);
                         *e = EttEvents { reset: true, ..Default::default() };
                     }
+                    e.scale = s.play.timing_scale;
                     if !notes_read {
                         if let Some(tracks) = reader.played_notes().filter(|t| t.iter().any(|t| !t.is_empty())) {
                             notes_read = true;
@@ -185,7 +187,7 @@ fn watch_etterna(out: Arc<Mutex<Option<Value>>>, events: Arc<Mutex<EttEvents>>) 
                     }
                     if let Some((n, list)) = reader.inputs_since(inputs) {
                         inputs = n;
-                        e.inputs.extend(list.iter().map(|i| json!([i.column, i.press, i.song_seconds])));
+                        e.inputs.extend(list.iter().map(|i| json!([i.column, i.press, i.song_seconds, i.nearest_row, i.nearest_offset])));
                     }
                 }
                 playing = now_playing;

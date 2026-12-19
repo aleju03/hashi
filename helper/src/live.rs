@@ -101,7 +101,7 @@ pub(crate) struct LiveState {
     song_task: Option<String>,
     song_given_up: Option<String>,
     // an Etterna play: the columns held, the judgements by column, and the judge it's played at
-    ett_down: u32,
+    ett_held: crate::etterna::score::Held,
     ett_columns: Vec<[u32; 6]>,
     ett_judge: u32,
     // when this Etterna play began waiting for its chart as played
@@ -142,7 +142,7 @@ impl Default for LiveState {
             song: None,
             song_task: None,
             song_given_up: None,
-            ett_down: 0,
+            ett_held: Default::default(),
             ett_columns: vec![],
             ett_judge: 4,
             ett_waiting_from: None,
@@ -192,7 +192,7 @@ pub(crate) fn on_keys(b: &Arc<Bridge>, keys: &Value) {
     s.live.frames.extend(more);
 }
 
-// an Etterna play's notes judged and keys pressed since the last: { reset, inputs: [[column, press, seconds]] }
+// an Etterna play's notes judged and keys pressed since the last: { reset, inputs: [[column, press, seconds, ..]] }
 pub(crate) fn on_etterna_events(s: &mut State, ev: &Value, columns: Vec<[u32; 6]>, judge: Option<u32>) {
     s.live.ett_columns = columns;
     if let Some(j) = judge {
@@ -204,7 +204,7 @@ pub(crate) fn on_etterna_events(s: &mut State, ev: &Value, columns: Vec<[u32; 6]
     if ev.get("reset").and_then(Value::as_bool) == Some(true) {
         s.live.restarted = !s.live.frames.is_empty();
         s.live.frames.clear();
-        s.live.ett_down = 0;
+        s.live.ett_held = Default::default();
         s.live.ett_judged.clear();
     }
     // Etterna's own result for each note as it's judged: [row, column, offset ms or null for a miss],
@@ -223,11 +223,8 @@ pub(crate) fn on_etterna_events(s: &mut State, ev: &Value, columns: Vec<[u32; 6]
         if col >= 18 {
             continue;
         }
-        let down = if press { s.live.ett_down | 1 << col } else { s.live.ett_down & !(1 << col) };
-        if down != s.live.ett_down {
-            s.live.ett_down = down;
-            s.live.frames.push((secs * 1000.0, down));
-        }
+        let frames = s.live.ett_held.change(col as usize, press, secs * 1000.0 + s.reader.ett_behind_ms);
+        s.live.frames.extend(frames);
     }
 }
 
@@ -520,10 +517,10 @@ fn follow_etterna(s: &mut State) {
         if reason == "failed" { end_play_at(s, reason, at) } else { end_play(s, reason) }
     }
     s.live.restarted = false;
-    let time = e.get("music_seconds").and_then(Value::as_f64).map(|t| (t * 1000.0).round() as i64);
+    let time = e.get("music_seconds").and_then(Value::as_f64).map(|t| (t * 1000.0 + s.reader.ett_behind_ms).round() as i64);
     if !playing {
         s.live.frames.clear();
-        s.live.ett_down = 0;
+        s.live.ett_held = Default::default();
         s.live.ett_waiting_from = None;
         return;
     }

@@ -144,6 +144,8 @@ pub struct Play {
     pub used_autoplay: bool,
     pub wife_points: f32,
     pub wife_max: f32,
+    // the judge the play runs at, J4 being 1; 0 until gameplay has loaded
+    pub timing_scale: f32,
     // W1..W5, Miss
     pub judgements: [i32; 6],
     pub holds_held: i32,
@@ -171,6 +173,9 @@ pub struct Input {
     pub press: bool,
     pub column: i32,
     pub song_seconds: f32,
+    // the nearest note's row, -1 for none, and the seconds from it, late > 0
+    pub nearest_row: i32,
+    pub nearest_offset: f32,
 }
 
 pub fn keys_of(steps_type: u32) -> Option<u32> {
@@ -315,6 +320,7 @@ impl<M: Memory> Reader<'_, M> {
             used_autoplay: self.mem.bool(stage + l.stage_used_autoplay)?,
             wife_points: self.mem.f32(pss + l.pss_cur_wife)?,
             wife_max: self.mem.f32(pss + l.pss_max_wife)?,
+            timing_scale: self.mem.f32(pss + l.pss_timing_scale)?,
             judgements: [tns(9)?, tns(8)?, tns(7)?, tns(6)?, tns(5)?, tns(4)?],
             holds_held: hns(2)?,
             holds_let_go: hns(1)?,
@@ -432,6 +438,8 @@ impl<M: Memory> Reader<'_, M> {
                 press: e[0] != 0,
                 column: i32::from_le_bytes(e[4..8].try_into().unwrap()),
                 song_seconds: f32::from_le_bytes(e[8..12].try_into().unwrap()),
+                nearest_row: i32::from_le_bytes(e[12..16].try_into().unwrap()),
+                nearest_offset: f32::from_le_bytes(e[16..20].try_into().unwrap()),
             })
             .collect();
         Some((n, out))

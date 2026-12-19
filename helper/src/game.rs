@@ -90,6 +90,9 @@ pub(crate) struct ReaderState {
     clock_paused: [Option<bool>; 2],
     clock_sent_at: [i64; 2],
     ett_music_ms: Option<i64>,
+    // how far Etterna's clock runs behind the chart's, its global offset, and whether a press has told
+    pub ett_behind_ms: f64,
+    ett_behind_read: bool,
     pub lazer_files_dir: PathBuf,
     // stable's folder and its Songs, wherever it's installed
     pub stable_dirs: Option<(PathBuf, PathBuf)>,
@@ -149,6 +152,8 @@ impl ReaderState {
             clock_paused: [None; 2],
             clock_sent_at: [0; 2],
             ett_music_ms: None,
+            ett_behind_ms: 0.0,
+            ett_behind_read: false,
             lazer_files_dir,
             stable_dirs: None,
             skin: None,
@@ -343,10 +348,12 @@ fn convert_selected(e: &Value) -> Option<EttChart> {
     Some(EttChart { md5: crate::replays::md5_hex(osu.as_bytes()), creator: field("Creator:"), version: field("Version:"), music, key, osu, meter, clock, path: path.clone(), keys: e.pointer("/chart/keys").and_then(Value::as_u64).unwrap_or(0) as usize, difficulty: etterna_difficulty(e).unwrap_or("Edit") })
 }
 
-// the notes the reader saw judged since its last line: { reset, judged: [[row, column, offset ms or null]] }
+// the notes the reader saw judged since its last line: { reset, judged: [[row, column, offset ms or null]], scale }
 pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
     let reset = ev.get("reset").and_then(Value::as_bool) == Some(true);
-    let scale = if reset { crate::etterna::locate().and_then(|r| crate::etterna::score::judge_scale(&r)).unwrap_or(1.0) } else { 1.0 };
+    let root = if reset { crate::etterna::locate() } else { None };
+    // the settings on disk can be behind the ones the play runs with
+    let scale = ev.get("scale").and_then(Value::as_f64).filter(|s| *s > 0.0).or_else(|| crate::etterna::score::judge_scale(root.as_ref()?));
     let mut s = b.st();
     let settings = s.config.settings.clone();
     let t = &mut s.reader;
@@ -355,9 +362,25 @@ pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
         return;
     }
     if reset || t.ett_lanes.as_ref().is_none_or(|l| l.columns.len() != keys) {
-        t.ett_lanes = Some(EttLanes { scale, columns: vec![EttLane::default(); keys] });
+        t.ett_lanes = Some(EttLanes { scale: 1.0, columns: vec![EttLane::default(); keys] });
+    }
+    let rate = t.etterna.as_ref().map_or(1.0, etterna_rate);
+    if reset {
+        t.ett_behind_ms = root.as_ref().and_then(|r| crate::etterna::score::global_offset(r)).unwrap_or(0.0) * rate * 1000.0;
+        t.ett_behind_read = false;
+    }
+    if !t.ett_behind_read {
+        let key = t.etterna.as_ref().and_then(|e| e.pointer("/chart/key")).and_then(Value::as_str);
+        let clock = t.ett_chart.as_ref().filter(|c| Some(c.key.as_str()) == key).and_then(|c| c.clock.as_ref());
+        if let Some(ms) = clock.and_then(|c| behind_ms(ev, rate, |row| c.ms(row))) {
+            t.ett_behind_ms = ms;
+            t.ett_behind_read = true;
+        }
     }
     let lanes = t.ett_lanes.as_mut().expect("set above");
+    if let Some(scale) = scale {
+        lanes.scale = scale;
+    }
     for j in ev.get("judged").and_then(Value::as_array).into_iter().flatten() {
         let Some(c) = j.get(1).and_then(Value::as_u64).and_then(|c| lanes.columns.get_mut(c as usize)) else { continue };
         let offset = j.get(2).and_then(Value::as_f64);
@@ -374,7 +397,7 @@ pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
         t.live_unsent = false;
         b.broadcast_live(true, &t.ett_live);
     }
-    let judge = reset.then(|| crate::etterna::score::judge_of(scale)).flatten();
+    let judge = scale.and_then(crate::etterna::score::judge_of);
     crate::live::on_etterna_events(&mut s, ev, columns, judge);
     if reset {
         s.reader.ett_played = None;
@@ -389,6 +412,14 @@ pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
             }
         });
     }
+}
+
+// the first press near a note gives it: the note's time and how far off it Etterna had the press
+fn behind_ms(ev: &Value, rate: f64, note_ms: impl Fn(i64) -> f64) -> Option<f64> {
+    ev.get("inputs")?.as_array()?.iter().find_map(|i| {
+        let row = i.get(3)?.as_i64().filter(|r| *r >= 0)?;
+        Some(note_ms(row) + i.get(4)?.as_f64()? * rate * 1000.0 - i.get(2)?.as_f64()? * 1000.0)
+    })
 }
 
 // the same shape as live_accuracy's, the accuracy as wife%
@@ -475,7 +506,7 @@ pub fn on_etterna(b: &Arc<Bridge>, e: Option<&Value>) {
         t.etterna = e;
         t.ett_read_at = now_ms();
         let music = t.etterna.as_ref().and_then(|e| e.get("music_seconds")).and_then(Value::as_f64).filter(|_| playing);
-        let ms = music.map(|s| (s * 1000.0).round() as i64);
+        let ms = music.map(|s| (s * 1000.0 + t.ett_behind_ms).round() as i64);
         // Etterna has no pause to read: a song whose time didn't move since the last read
         let still = ms.is_some() && ms == t.ett_music_ms;
         t.ett_music_ms = ms;
@@ -1370,6 +1401,15 @@ data: ")));
         assert_eq!(captured(&[lazer("selectPlay", 0.0), lazer("play", 0.0), lazer("play", 91_000.0), lazer("", 91_000.0), lazer("selectPlay", 0.0)]), 1);
         assert_eq!(captured(&[lazer("selectPlay", 0.0), lazer("play", 0.0), lazer("play", 91_000.0), lazer("selectPlay", 91_000.0)]), 0);
         assert_eq!(captured(&[lazer("selectPlay", 0.0), lazer("play", 0.0), lazer("play", 91_000.0), lazer("menu", 91_000.0)]), 0);
+    }
+
+    #[test]
+    fn the_first_press_near_a_note_tells_the_global_offset() {
+        // row 96 at 2 s, hit 10 ms late at 1.5x with the offset at 100 ms
+        let ev = json!({ "inputs": [[0, true, -1.0, -1, 0.0], [0, true, 1.865, 96, 0.01]] });
+        let ms = super::behind_ms(&ev, 1.5, |row| row as f64 / 48.0 * 1000.0).unwrap();
+        assert!((ms - 150.0).abs() < 1e-6);
+        assert_eq!(super::behind_ms(&json!({ "inputs": [[0, true, -1.0, -1, 0.0]] }), 1.5, |_| 0.0), None);
     }
 
     #[test]

@@ -30,10 +30,13 @@ pub(crate) fn read_inputs(gz: &[u8]) -> Option<Inputs> {
     flate2::read::GzDecoder::new(gz).take(64 << 20).read_to_string(&mut text).ok()?;
     let mut lines = text.lines();
     let head: Vec<&str> = lines.next()?.split_whitespace().collect();
+    let rate: f64 = head.get(2)?.parse().ok()?;
+    // Etterna's clock runs behind the chart's by the global offset, in real seconds
+    let behind = head.get(4).and_then(|g| g.parse::<f64>().ok()).unwrap_or(0.0) * rate;
     let mut out = Inputs {
         chart_key: head.first()?.to_string(),
         score_key: head.get(1)?.to_string(),
-        rate: head.get(2)?.parse().ok()?,
+        rate,
         mods: head.get(5).map_or(vec![], |m| m.split(',').filter(|m| !m.is_empty()).map(String::from).collect()),
         events: vec![],
         mines_hit: 0,
@@ -45,7 +48,7 @@ pub(crate) fn read_inputs(gz: &[u8]) -> Option<Inputs> {
             Some(&"H") | Some(&"X") | None => {}
             Some(col) => {
                 let (Ok(col), Some(press), Some(Ok(t))) = (col.parse::<usize>(), f.get(1), f.get(2).map(|t| t.parse::<f64>())) else { continue };
-                out.events.push((col, *press == "1", t));
+                out.events.push((col, *press == "1", t + behind));
             }
         }
     }
@@ -67,6 +70,41 @@ fn mirrored(mods: &[String]) -> bool {
     mods.iter().any(|m| m.eq_ignore_ascii_case("Mirror"))
 }
 
+// the columns held. A column can have two keys in Etterna: each press of either hits a note, and
+// the column is held until both are up
+#[derive(Default)]
+pub(crate) struct Held {
+    keys: [u8; 32],
+    down: u32,
+    at: f64,
+}
+
+impl Held {
+    // the frames a key's change makes: (ms, columns down)
+    pub fn change(&mut self, col: usize, press: bool, ms: f64) -> Vec<(f64, u32)> {
+        let Some(keys) = self.keys.get_mut(col) else { return vec![] };
+        let bit = 1u32 << col;
+        let mut out = vec![];
+        if press {
+            *keys = keys.saturating_add(1);
+            if self.down & bit != 0 {
+                // let go first, or the press wouldn't show
+                out.push(((ms - 1.0).max(self.at).min(ms), self.down & !bit));
+            }
+            self.down |= bit;
+        } else {
+            *keys = keys.saturating_sub(1);
+            if *keys > 0 || self.down & bit == 0 {
+                return out;
+            }
+            self.down &= !bit;
+        }
+        self.at = ms;
+        out.push((ms, self.down));
+        out
+    }
+}
+
 pub(crate) struct Judged {
     // W1..W5, Miss
     pub judgements: [u32; 6],
@@ -79,22 +117,15 @@ pub(crate) struct Judged {
 pub(crate) fn osr(md5: &str, player: &str, keys: usize, inputs: &Inputs, judged: &Judged, played_at_ms: i64) -> Vec<u8> {
     let mut events: Vec<&(usize, bool, f64)> = inputs.events.iter().filter(|e| e.0 < keys && e.2.is_finite()).collect();
     events.sort_by(|a, b| a.2.total_cmp(&b.2));
-    let (mut down, mut last) = (0u32, 0i64);
+    let mut last = 0i64;
     let mut frames = String::new();
+    let mut held = Held::default();
     for (col, press, t) in events {
-        let bit = 1u32 << col;
-        let before = down;
-        if *press {
-            down |= bit;
-        } else {
-            down &= !bit;
+        for (at, down) in held.change(*col, *press, t * 1000.0) {
+            let at = at.round() as i64;
+            frames += &format!("{}|{down}|0|0,", at - last);
+            last = at;
         }
-        if down == before {
-            continue;
-        }
-        let at = (t * 1000.0).round() as i64;
-        frames += &format!("{}|{down}|0|0,", at - last);
-        last = at;
     }
     frames += "-12345|0|0|0,";
 
@@ -139,14 +170,18 @@ pub(crate) fn osr(md5: &str, player: &str, keys: usize, inputs: &Inputs, judged:
     out
 }
 
-// Etterna's judge from its timing window scale, J4 being 1
+// Etterna's timing window scale, J4 being 1, as its settings were last saved. It plays J1 to J3 as J4
 pub(crate) fn judge_scale(root: &Path) -> Option<f64> {
-    let prefs = std::fs::read_to_string(root.join("Save").join("Preferences.ini")).ok()?;
-    prefs.lines().find_map(|l| l.strip_prefix("TimingWindowScale="))?.trim().parse().ok().filter(|s: &f64| *s > 0.0)
+    preference(root, "TimingWindowScale").filter(|s| *s > 0.0).map(|s| s.min(1.0))
 }
 
-fn judge(root: &Path) -> Option<u32> {
-    judge_of(judge_scale(root)?)
+pub(crate) fn global_offset(root: &Path) -> Option<f64> {
+    preference(root, "GlobalOffsetSeconds")
+}
+
+fn preference(root: &Path, key: &str) -> Option<f64> {
+    let prefs = std::fs::read_to_string(root.join("Save").join("Preferences.ini")).ok()?;
+    prefs.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='))?.trim().parse().ok()
 }
 
 pub(crate) fn judge_of(scale: f64) -> Option<u32> {
@@ -301,12 +336,14 @@ pub(crate) fn prepare(root: &Path, eval: &Value, since_ms: i64, wait: bool) -> R
         return Err(format!("played at {rate}x"));
     }
     let version = eval.get("version").and_then(Value::as_str).and_then(|v| v.split_whitespace().next()).unwrap_or_default();
+    // the settings on disk can be behind the ones the play ran with
+    let scale = eval.pointer("/play/timing_scale").and_then(Value::as_f64).filter(|s| *s > 0.0).or_else(|| judge_scale(root));
     let mut etterna = json!({
         "rate": rate,
         "chart_key": inputs.chart_key,
         "score_key": inputs.score_key,
         "wife": wife,
-        "judge": judge(root).unwrap_or(4),
+        "judge": scale.and_then(judge_of).unwrap_or(4),
         "holds": { "held": n("/play/holds_held"), "let_go": n("/play/holds_let_go"), "missed": n("/play/holds_missed") },
         "mines_hit": inputs.mines_hit,
         "etterna_version": version,
@@ -434,6 +471,30 @@ mod tests {
         // mirrored: the presses as played, with osu!'s Mirror on
         assert_eq!(r.rows, [(-1000.0, 1.0, 0.0), (1500.0, 9.0, 0.0), (100.0, 8.0, 0.0), (100.0, 0.0, 0.0)]);
         assert_eq!(head.mods, 1 << 30);
+    }
+
+    #[test]
+    fn presses_go_by_the_chart_under_a_global_offset() {
+        // a note at 2 s hit 10 ms late, at 1.5x with the offset at 100 ms: Etterna's clock has the note at 1.85
+        let log = "Xabc S123 1.500000 0.200000 0.100000 C800 42 3\n0 1 1.865000 96 0.010000 1 0\n0 0 1.900000 96 0.033333 1 0\n";
+        let i = read_inputs(&gz(log)).unwrap();
+        let ms: Vec<i64> = i.events.iter().map(|e| (e.2 * 1000.0).round() as i64).collect();
+        assert_eq!(ms, [2015, 2050]);
+    }
+
+    #[test]
+    fn two_keys_on_a_column_are_each_a_press() {
+        let frames = |changes: &[(usize, bool, f64)]| {
+            let mut held = Held::default();
+            changes.iter().flat_map(|c| held.change(c.0, c.1, c.2)).collect::<Vec<_>>()
+        };
+        // the second key lets the column go just before it, and it stays held until both are up
+        assert_eq!(frames(&[(0, true, 10.0), (0, true, 30.0), (0, false, 50.0), (0, false, 70.0)]), [(10.0, 1), (29.0, 0), (30.0, 1), (70.0, 0)]);
+        // not before the frame ahead of it
+        assert_eq!(frames(&[(0, true, 10.0), (1, true, 29.5), (0, true, 30.0)]), [(10.0, 1), (29.5, 3), (29.5, 2), (30.0, 3)]);
+        assert_eq!(frames(&[(0, true, 10.0), (0, true, 10.0)]), [(10.0, 1), (10.0, 0), (10.0, 1)]);
+        // a key held from before the play
+        assert_eq!(frames(&[(0, false, 5.0), (0, true, 10.0), (0, false, 20.0)]), [(10.0, 1), (20.0, 0)]);
     }
 }
 
