@@ -129,21 +129,78 @@ function riverbed() {
 const SUPPORT = "https://mania-tracker.com/support";
 const BOB_SUPPORT_MS = 3200;
 
+const NEXT_LOOK_MS = 6000;
+
+// the player in the boat, in one supporter look after another until they pick through them themselves
+const moored = { looks: null, at: 0, picked: false, img: null };
+
+async function loadBoatLooks() {
+  if (moored.looks) return;
+  moored.looks = [];
+  const looks = await fetch(`${BRIDGE}/looks/samples`).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  if (!looks.length) return;
+  moored.looks = looks;
+  moored.at = Math.floor(Math.random() * looks.length);
+  fetchBoatLook(0);
+  fetchBoatLook(1);
+  render();
+}
+
+// its art is there by the time it's shown
+function fetchBoatLook(ahead) {
+  const { frame } = moored.looks[(moored.at + ahead) % moored.looks.length];
+  new Image().src = frame.round ?? frame.still;
+}
+
+function nextBoatLook() {
+  const dock = document.querySelector(".support-dock");
+  if (!dock || moored.looks.length < 2) return;
+  moored.at = (moored.at + 1) % moored.looks.length;
+  fetchBoatLook(1);
+  const focused = dock.contains(document.activeElement);
+  const next = support(true);
+  dock.replaceWith(next);
+  if (focused) next.querySelector(".support").focus();
+}
+
+setInterval(() => {
+  const dock = document.querySelector(".support-dock");
+  if (!dock || moored.picked || STILL.matches || document.hidden || dock.matches(":hover, :focus-within")) return;
+  const { top, bottom } = dock.getBoundingClientRect();
+  if (top < innerHeight && bottom > 0) nextBoatLook();
+}, NEXT_LOOK_MS);
+
 // moored on the shore under the settings
-function support() {
-  const link = (attrs, ...children) => el("a", { href: SUPPORT, target: "_blank", rel: "noreferrer", ...attrs }, ...children);
-  const node = link({ class: "support", title: "Become a Mania Tracker supporter" });
-  node.innerHTML = `<svg viewBox="0 0 92 60" width="110" height="72" aria-hidden="true"><g class="ink">
-    <g class="ripples" style="${loop(BOB_SUPPORT_MS)}"><path d="M-6 47q4-3 8 0t8 0"/><path d="M76 47q4-3 8 0t8 0"/></g>
-    <g class="boat" style="${loop(BOB_SUPPORT_MS)}">
-      <path class="mast" d="M64 39V9"/>
-      <path class="flag" d="M64 9l15 4.5l-15 4.5z"/>
-      <path class="heart" d="M35 39q-13-8.500-13-16.500q0-6.500 6.500-6.500q4.300 0 6.500 4.300q2.200-4.300 6.500-4.300q6.500 0 6.500 6.500q0 8-13 16.500z"/>
-      <path class="hull" d="M3 37q36 5 72 0l-8 13q-28 4-56 0z"/>
-      <path class="plank" d="M11 44q28 3 56 0"/>
-    </g>
-  </g></svg>`;
-  return el("span", { class: "support-dock" }, node, link({ class: "support-say" }, "Become a supporter"));
+function support(hop = false) {
+  loadBoatLooks();
+  const c = snapshot.connection;
+  const look = moored.looks[moored.at];
+  if (c.avatarUrl && moored.img?.getAttribute("src") !== c.avatarUrl) moored.img = el("img", { src: c.avatarUrl, alt: "", draggable: "false" });
+  const aboard = !!c.avatarUrl;
+  const layer = (cls, art) => {
+    const node = el("span", { class: cls });
+    node.innerHTML = `<svg viewBox="0 0 92 60" width="110" height="72" aria-hidden="true"><g class="ink">${art}</g></svg>`;
+    return node;
+  };
+  const boat = [
+    layer("back", `<path class="mast" d="M64 39V9"/><path class="flag" d="M64 9l15 4.5l-15 4.5z"/>${aboard ? "" : '<path class="heart" d="M35 39q-13-8.500-13-16.500q0-6.500 6.500-6.500q4.300 0 6.500 4.300q2.200-4.300 6.500-4.300q6.500 0 6.500 6.500q0 8-13 16.500z"/>'}`),
+    aboard && lookFace(`support-face${hop ? " hop" : ""}`, moored.img, look?.frame, 46, { key: "boat" }),
+    layer("front", '<path class="hull" d="M3 37q36 5 72 0l-8 13q-28 4-56 0z"/><path class="plank" d="M11 44q28 3 56 0"/>'),
+  ];
+  const style = loop(BOB_SUPPORT_MS);
+  const ripples = layer("water-line", `<g class="ripples" style="${style}"><path d="M-6 47q4-3 8 0t8 0"/><path d="M76 47q4-3 8 0t8 0"/></g>`);
+  return el("div", { class: "support-dock" },
+    aboard && el("span", { class: `support-name${hop ? " hop" : ""}` }, styledName(playerName(c), look?.name)),
+    look && aboard
+      ? el("button", {
+          class: "support", title: "Try another look", "aria-label": "Try another look",
+          onclick: () => {
+            moored.picked = true;
+            nextBoatLook();
+          },
+        }, ripples, el("span", { class: "boat", style }, boat))
+      : el("span", { class: "support" }, ripples, el("span", { class: "boat", style }, boat)),
+    el("a", { class: "support-say", href: SUPPORT, target: "_blank", rel: "noreferrer" }, "Become a supporter"));
 }
 
 // the water's line, its wobble drawn in: through the ink filter, each move of it or the fish had the
@@ -163,7 +220,7 @@ for (const n of [1, 2, 3]) {
 }
 
 function shore(boat = false, away = null) {
-  const node = el("div", { class: "shore" });
+  const node = el("div", { class: boat ? "shore moored" : "shore" });
   const width = Math.max(innerWidth, 400);
   // as wide as the window could ever get
   const water = Math.max(screen.width, width);

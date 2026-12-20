@@ -609,30 +609,97 @@
   position: relative;
 }
 
+.shore.moored {
+  padding-top: 72px;
+}
+
 .support-dock {
   position: absolute;
   left: 50%;
-  top: -20px;
+  top: -16px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
   transform: translateX(-50%);
   pointer-events: auto;
 }
 
-.support-dock:hover .support-say {
-  color: #fff;
-  text-decoration: underline wavy var(--accent) 1.5px;
-  text-underline-offset: 2px;
+.support-name {
+  max-width: 260px;
+  height: 24px;
+  margin-bottom: 16px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+  white-space: nowrap;
 }
 
 .support {
+  position: relative;
   display: block;
+  width: 110px;
+  height: 72px;
+  /* the hull's middle under the name, the flag hangs out past it */
+  margin-left: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+button.support {
+  cursor: pointer;
+}
+
+.support .boat, .support .back, .support .front, .support .water-line {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
 .support svg {
   display: block;
   overflow: visible;
+}
+
+.support-face {
+  position: absolute;
+  left: 20px;
+  top: 5px;
+  width: 46px;
+  height: 46px;
+}
+
+.support-face > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.support-face.hop {
+  animation: crew-hop 420ms ease-out;
+}
+
+@keyframes crew-hop {
+  35% {
+    transform: translateY(-13px) rotate(-7deg);
+  }
+  75% {
+    transform: translateY(2px);
+  }
+}
+
+.support-name.hop {
+  animation: crew-name 300ms ease-out;
+}
+
+@keyframes crew-name {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
 }
 
 .support .hull {
@@ -696,7 +763,7 @@
 }
 
 .support .boat {
-  transform-origin: 36px 46px;
+  transform-origin: 43px 55px;
   animation: boat-bob steps(8) infinite;
 }
 
@@ -709,16 +776,21 @@
   }
 }
 
-.support:hover .boat, .support-dock:hover .boat {
+button.support:hover .boat {
   transform: translateY(-3px);
   animation-play-state: paused;
 }
 
 .support-say {
-  margin-top: 6px;
+  margin-top: 4px;
   white-space: nowrap;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--osu-f1);
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
   text-decoration: none;
+}
+
+.support-say:hover {
+  text-decoration: underline wavy var(--accent) 1.5px;
+  text-underline-offset: 2px;
 }

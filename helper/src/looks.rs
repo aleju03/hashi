@@ -160,6 +160,26 @@ pub(crate) async fn dress(b: &Arc<Bridge>, page: &mut Value) {
     }
 }
 
+// what the support boat shows the player in: (frame, name style, name font)
+const SAMPLES: [(&str, &str, &str); 7] = [
+    ("sakura", "mesh", "fredoka"),
+    ("crown", "gold", "cinzel"),
+    ("neon-ears", "neon", "pacifico"),
+    ("makiba-peek", "aurora", "bagel"),
+    ("flames", "ember", "bangers"),
+    ("rain-cloud", "frost", "caveat"),
+    ("zenith-orbit", "galaxy", "orbitron"),
+];
+
+// only the ones whose frame the site still has
+pub(crate) async fn samples(b: &Arc<Bridge>) -> Value {
+    let (manifest, host) = (frames(b).await, site_host(b));
+    let look = |(frame, style, font): &(&str, &str, &str)| {
+        frame_look(&manifest, frame, &host).map(|f| json!({ "name": { "style": style, "font": font, "outline": null }, "frame": f }))
+    };
+    SAMPLES.iter().filter_map(look).collect()
+}
+
 async fn load_mine(b: &Arc<Bridge>) {
     let Some(id) = b.st().config.connection.as_ref().map(|c| crate::types::text(&c.user_id)).filter(|id| !id.is_empty()) else {
         return;
