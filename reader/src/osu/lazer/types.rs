@@ -80,6 +80,7 @@ pub struct Attach {
     pub live_missing: Vec<String>,
     pub live_checked: Option<std::time::Instant>,
     pub live_wait: std::time::Duration,
+    pub playing: bool,
 }
 
 /// 逐帧诊断。

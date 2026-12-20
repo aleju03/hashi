@@ -842,6 +842,7 @@ pub fn attach(
         live_missing,
         live_checked: None,
         live_wait: LIVE_RETRY,
+        playing: false,
     })
 }
 
@@ -850,6 +851,8 @@ pub fn attach(
 // each time nothing new turns up
 const LIVE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const LIVE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+// a play's judgements can't be read until its types are found, and they load as the first one starts
+const LIVE_RETRY_PLAYING: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[cfg(any(windows, target_os = "linux"))]
 fn fill_live(attach: &mut Attach, source: &dyn Source) {
@@ -861,7 +864,8 @@ fn fill_live(attach: &mut Attach, source: &dyn Source) {
     let Ok(live) = super::layout::live_table(source, &attach.modules, attach.game_base, template, &attach.target) else { return };
     let better = live.missing.len() < attach.live_missing.len() && live.missing.iter().all(|m| attach.live_missing.contains(m));
     if !better || table_probe(source, &live.table, attach.game_base).is_err() {
-        attach.live_wait = (attach.live_wait * 2).min(LIVE_RETRY_MAX);
+        let waiting = attach.playing && attach.table.score().is_none();
+        attach.live_wait = (attach.live_wait * 2).min(if waiting { LIVE_RETRY_PLAYING } else { LIVE_RETRY_MAX });
         return;
     }
     crate::server::log::log_at(
@@ -945,6 +949,11 @@ pub fn read_tick(
             .push("resultsScreen.mods:no-play-frame".to_string());
     }
     attach.game_base = frame.chain.game_base;
+    let playing = frame.snapshot.state_name.as_deref() == Some("play");
+    if playing && !attach.playing {
+        attach.live_wait = LIVE_RETRY;
+    }
+    attach.playing = playing;
     Ok(frame)
 }
 
