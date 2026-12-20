@@ -50,7 +50,7 @@ function streamSettings() {
 }
 
 const ov = {
-  set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, art: true, status: true, live: true, density: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
+  set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, boardRows: 10, art: true, status: true, live: true, density: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
   open: false,
   holding: false,
   sent: { size: "", through: null, blur: null, open: false, grow: 0 },
@@ -72,6 +72,11 @@ const ov = {
   boxZ: 1,
   growH: 0,
   shrinking: false,
+  // the player dragging the window's size, and the height they left a map's leaderboard at
+  dragging: false,
+  kept: null,
+  // how tall the window can get before it's off the screen's bottom, from where the leaderboard opened
+  room: Infinity,
   art: { md5: null, src: null },
   card: null,
   seen: new Map(),
@@ -539,19 +544,46 @@ function ovFitNow(card) {
   ov.layout = { side: best.layout.side, stack: best.layout.stack, lines: best.layout.above ? got.lines : 1, above: best.layout.above };
 }
 
-// the leaderboard is as big as the window is wide, with as many rows as its height fits
-function ovFitBoard(card) {
+// how many rows the leaderboard has to show, null until it's loaded
+function ovBoardRows() {
+  const { data, error } = board ?? {};
+  if (!data) return error ? 0 : null;
+  const own = data.self && !data.entries.some((e) => e.username === snapshot.connection.username);
+  return (data.entries?.length ?? 0) + (own ? 1 : 0);
+}
+
+// the leaderboard is as big as the window is wide, which grows down for the rows there are, up to
+// boardRows. while it loads the window stays as it is, so it only moves once
+function ovFitBoard(card, box) {
   ovSetZoom(card, ovZoomIn(innerWidth / OV_WIDTH));
   const list = card.querySelector(".ov-board-body");
   if (!list) return false;
-  const rest = ovUnzoomed(card, card.getBoundingClientRect().height - list.getBoundingClientRect().height);
-  let rows = Math.floor((innerHeight / ov.z - rest) / OV_ROW_PX);
-  // shorter than the fewest rows: smaller
-  if (rows < OV_ROWS_RANGE[0]) {
-    rows = OV_ROWS_RANGE[0];
-    ovSetZoom(card, ovZoomIn(innerHeight / (rest + rows * OV_ROW_PX)));
+  const tall = (node) => (node ? ovUnzoomed(card, node.getBoundingClientRect().height) : 0);
+  const rest = tall(card) - tall(list);
+  // a row opened into its score
+  const detail = tall(list.querySelector(".ov-standing-detail"));
+  const [fewest, most] = OV_ROWS_RANGE;
+  // a px over: a scaled screen can round the window a little under what it was asked to be
+  const fits = (height, less = 0) => Math.floor(((height + 1) / ov.z - rest - less) / OV_ROW_PX);
+  if (ov.dragging) ov.growH = ov.sent.grow;
+  else if (card.querySelector(".ov-board-head")) {
+    if (!ov.sent.grow || ov.room === Infinity) ov.room = (screen.availTop ?? 0) + screen.availHeight - screenY;
+    const all = ovBoardRows();
+    let need = Math.ceil((rest + Math.max(fewest, Math.min(ov.set.boardRows, all ?? 0)) * OV_ROW_PX + detail) * ov.z);
+    if (ov.kept?.key === boardKey(board)) need = Math.max(ov.kept.height, detail && need);
+    else if (all == null) need = Math.max(need, ov.sent.grow);
+    // dragged down to the fewest rows, it stays in the box
+    else if (ov.set.boardRows <= fewest && !detail) need = 0;
+    need = Math.min(ov.room, need);
+    if (need > box + 1) ov.growH = need;
   }
-  rows = Math.min(OV_ROWS_RANGE[1], rows);
+  // its rows are the ones the window is growing to, so they don't wait for it
+  const easing = ov.growH !== ov.sent.grow || (!ov.dragging && Date.now() - ov.askedAt < 800);
+  const height = easing ? ov.growH || box : innerHeight;
+  // shorter than the fewest rows: smaller
+  const short = fits(height) < fewest;
+  const rows = short ? fewest : Math.max(fewest, Math.min(most, fits(height, detail)));
+  if (short) ovSetZoom(card, ovZoomIn(height / (rest + rows * OV_ROW_PX)));
   if (rows === ov.set.rows) return false;
   ov.set.rows = rows;
   return true;
@@ -582,17 +614,18 @@ function ovFitBox(card) {
     const need = Math.ceil(ovUnzoomed(card, card.getBoundingClientRect().height) * ov.z);
     if (opened) ov.growH = Math.min(screen.availHeight, Math.max(box, need));
     ov.fitKey = "";
-  } else if (key !== ov.fitKey) {
+  } else if (key !== ov.fitKey || view === "board") {
     card.style.height = "";
     if (view === "now") {
       ovFitNow(card);
       ov.boxZ = ov.z;
-    } else if (view === "board") again = ovFitBoard(card);
+    } else if (view === "board") again = ovFitBoard(card, box);
     else {
       ovSetZoom(card, ovZoomIn(innerWidth / OV_WIDTH));
       ov.settingsH = Math.ceil(ovUnzoomed(card, card.getBoundingClientRect().height) * ov.z);
     }
     ov.fitKey = again ? "" : key;
+    if (view === "board") card.classList.toggle("grown", ov.growH > 0);
   }
   card.style.zoom = ov.z;
   card.style.height = `${innerHeight / ov.z}px`;
@@ -749,17 +782,34 @@ if (OVERLAY && !STREAM) {
   // player's, kept once the drag stops
   let keep = 0;
   addEventListener("resize", () => {
-    if (ov.card && !ov.holding) render();
+    const onBoard = !!ov.card?.classList.contains("view-board");
     const [w, h] = ov.sent.size.split("x").map(Number);
-    const same = Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2;
-    // the settings' own size isn't the player's, nor one grown for what they opened
-    if (Date.now() - ov.askedAt < 800 || same || ov.open || ov.sent.open || ov.sent.grow || ov.shrinking) return;
+    const same = Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - ((onBoard && ov.sent.grow) || h)) < 2;
+    // the settings' own size isn't the player's, nor one grown for what they opened. the leaderboard's
+    // is, as the rows it shows
+    const theirs = !(Date.now() - ov.askedAt < 800 || same || ov.open || ov.sent.open || (ov.sent.grow && !onBoard) || ov.shrinking);
+    if (theirs) ov.dragging = true;
+    if (ov.card && !ov.holding) render();
+    if (!theirs) return;
     clearTimeout(keep);
     keep = setTimeout(() => {
-      ov.set.box = [innerWidth, innerHeight];
+      ov.dragging = false;
+      const grown = onBoard && innerHeight > ov.set.box[1] + 1;
+      if (onBoard) {
+        ov.kept = board && { key: boardKey(board), height: innerHeight };
+        // a list that ends before the window does says nothing of how many rows they want
+        if (ov.set.rows > ov.set.boardRows || ovBoardRows() > ov.set.rows) ov.set.boardRows = ov.set.rows;
+      }
+      ov.set.box = [innerWidth, grown ? ov.set.box[1] : innerHeight];
       store(OV_KEY, ov.set);
+      ov.sent.size = `${ov.set.box[0]}x${ov.set.box[1]}x${Math.round(ov.z * 100)}`;
+      if (grown) {
+        ov.sent.grow = innerHeight;
+        render();
+        return;
+      }
       // only so the window comes back this size: it's this size already, so nothing moves
-      ov.sent.size = `${innerWidth}x${innerHeight}x${Math.round(ov.z * 100)}`;
+      ov.sent.grow = 0;
       ov.askedAt = Date.now();
       windowAction(`overlay-size/${ov.sent.size}`);
     }, 300);
