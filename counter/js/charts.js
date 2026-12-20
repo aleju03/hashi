@@ -403,7 +403,7 @@ function patternsView(d) {
     d.patterns.map((p, i) => {
       const glyph = el("span", { class: "pglyph" });
       glyph.innerHTML = `<svg viewBox="0 0 30 24" width="30" height="24" aria-hidden="true">${PATTERN_GLYPHS[p.name] ?? ""}</svg>`;
-      return el("div", { class: "prow", style: `--wobble: url(#ink${(i % 3) + 1})` },
+      return el("div", { class: "prow", style: `--cut: var(--cut${(i % 3) + 1})` },
         glyph,
         el("b", {}, p.name),
         el("span", {}, p.notes),

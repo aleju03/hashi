@@ -114,7 +114,7 @@ pub(crate) struct ReaderState {
     own_results: bool,
     // started from the results of some other score: stable's local scores open there first
     pub replay: bool,
-    // the play is in torii, whose tosu-torii reports its results as play
+    // the play is in torii, whose results are drawn over the player and so still read as play
     torii: bool,
     // the attempt's song time was seen before its first note. lazer always starts play before it,
     // so play that doesn't is something else: torii's song select preview, a moment of play on
@@ -897,8 +897,8 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
                     if judged(&live) >= judged(&before) { live.clone() } else { before }
                 },
             };
-            // a finished torii play is kept as it ended: tosu-torii reports torii's results as play, so
-            // play again or going back to song select can come while it still says play
+            // a finished torii play is kept as it ended: torii's results are over the player, so play
+            // again or going back to song select can come while it still says play
             let finished = t.last_play.as_ref().filter(|p| t.torii && p.completed && p.started_at == t.play_started_at).cloned();
             match finished {
                 Some(done) if at("live") < at("lastObject") - RESTART_GAP_MS => {
@@ -1329,7 +1329,7 @@ data: ")));
         assert_eq!(captured(&[convert("matchSetup", 0.0, 0), convert("play", 91_000.0, 0), convert("rankingVs", 91_500.0, 0)]), 0);
     }
 
-    // tosu-torii says play on torii's results screen, with the song back at the preview after it
+    // torii's results are over the player, so they read as play, with the song back at the preview after it
     #[tokio::test]
     async fn torii_plays_finished_into_results_read_as_play() {
         let root = std::env::temp_dir().join(format!("hashi-torii-{}", uuid::Uuid::new_v4()));

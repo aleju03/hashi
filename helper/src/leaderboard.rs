@@ -218,7 +218,6 @@ fn entry(e: &Value, origin: &str) -> Option<Value> {
         "lazer": e.get("is_lazer").and_then(Value::as_bool).unwrap_or(false),
         "playedAt": str_field(e, "played_at"),
         "app": str_field(e, "app"),
-        // sent from the plays osu! had saved, not as it was played
         "imported": e.get("imported").and_then(Value::as_bool).unwrap_or(false),
         "rate": num_field(e, "rate"),
         "counts": e.get("statistics").and_then(counts),

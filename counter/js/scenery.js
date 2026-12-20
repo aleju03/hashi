@@ -131,7 +131,7 @@ const BOB_SUPPORT_MS = 3200;
 
 const NEXT_LOOK_MS = 6000;
 
-// the player in the boat, in one supporter look after another until they pick through them themselves
+// the boat goes through supporter looks by itself until the player picks through them
 const moored = { looks: null, at: 0, picked: false, img: null };
 
 async function loadBoatLooks() {
@@ -141,13 +141,12 @@ async function loadBoatLooks() {
   if (!looks.length) return;
   moored.looks = looks;
   moored.at = Math.floor(Math.random() * looks.length);
-  fetchBoatLook(0);
-  fetchBoatLook(1);
+  preloadBoatLook(0);
+  preloadBoatLook(1);
   render();
 }
 
-// its art is there by the time it's shown
-function fetchBoatLook(ahead) {
+function preloadBoatLook(ahead) {
   const { frame } = moored.looks[(moored.at + ahead) % moored.looks.length];
   new Image().src = frame.round ?? frame.still;
 }
@@ -156,7 +155,7 @@ function nextBoatLook() {
   const dock = document.querySelector(".support-dock");
   if (!dock || moored.looks.length < 2) return;
   moored.at = (moored.at + 1) % moored.looks.length;
-  fetchBoatLook(1);
+  preloadBoatLook(1);
   const focused = dock.contains(document.activeElement);
   const next = support(true);
   dock.replaceWith(next);
@@ -175,8 +174,8 @@ function support(hop = false) {
   loadBoatLooks();
   const c = snapshot.connection;
   const look = moored.looks[moored.at];
-  if (c.avatarUrl && moored.img?.getAttribute("src") !== c.avatarUrl) moored.img = el("img", { src: c.avatarUrl, alt: "", draggable: "false" });
   const aboard = !!c.avatarUrl;
+  if (aboard && moored.img?.getAttribute("src") !== c.avatarUrl) moored.img = el("img", { src: c.avatarUrl, alt: "", draggable: "false" });
   const layer = (cls, art) => {
     const node = el("span", { class: cls });
     node.innerHTML = `<svg viewBox="0 0 92 60" width="110" height="72" aria-hidden="true"><g class="ink">${art}</g></svg>`;
@@ -203,8 +202,8 @@ function support(hop = false) {
     el("a", { class: "support-say", href: SUPPORT, target: "_blank", rel: "noreferrer" }, "Become a supporter"));
 }
 
-// the water's line, its wobble drawn in: through the ink filter, each move of it or the fish had the
-// whole strip filtered again, a full core of it
+// the wobble's in the line: through the ink filter, every move of the water or the fish filtered the
+// whole strip again, which took a full core
 const TIDE = [0.9, -1.2, 0.3, 1.4, -0.6, -1.3, 0.7, 0.2, -1, 1.2, -0.3, 0.8, -1.4, 0.5, 1.1, -0.8, 0.1, 1.3, -1.1, -0.2];
 const TIDE_WIDTH = TIDE.length * 20;
 const TIDE_LINE = TIDE.map((y, i) => {
@@ -212,7 +211,7 @@ const TIDE_LINE = TIDE.map((y, i) => {
   return `q10 ${((i % 2 ? 3 : -3) + rise / 2).toFixed(2)} 20 ${rise.toFixed(2)}`;
 }).join("");
 
-// the lines between rows, cut out with their wobble for the same reason. 1-3 so neighbours differ
+// the lines between rows, the same way. 1-3 so neighbours differ
 for (const n of [1, 2, 3]) {
   const steps = Math.ceil((Math.max(screen.width, 1920) * 1.25) / 20);
   const edge = (y) => Array.from({ length: steps + 1 }, (_, i) => `${i * 20} ${(y + TIDE[(i * 3 + n * 7) % TIDE.length] * 0.5).toFixed(2)}`);

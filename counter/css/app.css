@@ -402,12 +402,10 @@
 }
 
 .nothing i:nth-of-type(2) {
-  --wobble: url(#ink2);
   --cut: var(--cut2);
 }
 
 .nothing i:nth-of-type(3) {
-  --wobble: url(#ink3);
   --cut: var(--cut3);
 }
 
@@ -523,7 +521,6 @@
   top: calc(var(--titlebar) + 8px);
 }
 
-/* what scrolls under the buttons would be unreadable, and so would they */
 .scrolled .corner::before {
   content: "";
   position: absolute;

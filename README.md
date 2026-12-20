@@ -90,7 +90,7 @@ while you play. Clicks go through it to the game while you play. Hovering over i
 back to the full window or hide it to the tray. The game has to run borderless or windowed for the
 card to show over it.
 
-To show the same card on stream, pick what it shows under Stream overlay in the settings and copy its
+To show the same card on stream, pick what it shows under Stream in the settings and copy its
 link into OBS as a Browser Source. Its width sets how big the card is. It keeps working while Hashi
 is in the tray, and shows only what's for your viewers.
 

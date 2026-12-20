@@ -481,7 +481,7 @@ function fitPage() {
     board.perPage = fit;
     return render();
   }
-  const fit = Math.max(3, Math.floor(room / ROW_PX)) * (document.documentElement.classList.contains("roomy") ? 2 : 1);
+  const fit = Math.max(3, Math.floor(room / ROW_PX)) * (ROOMY.matches ? 2 : 1);
   if (fit === perPage) return;
   page = Math.floor(page * perPage / fit);
   perPage = fit;

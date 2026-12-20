@@ -234,7 +234,7 @@ fn density(notes: &[crate::beatmap::Note]) -> Option<Value> {
     const BUCKETS: usize = 96;
     let from = notes.iter().map(|n| n.time).fold(f64::INFINITY, f64::min);
     let to = notes.iter().map(|n| n.end_time.max(n.time)).fold(f64::NEG_INFINITY, f64::max);
-    if !(to > from) {
+    if to <= from {
         return None;
     }
     let width = (to - from) / BUCKETS as f64;

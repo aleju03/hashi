@@ -7,7 +7,6 @@
   padding-top: 18px;
 }
 
-/* no boat below */
 .settings.tabbed:not(.boat) {
   padding-bottom: 16px;
 }
@@ -152,7 +151,6 @@
 }
 
 .settings .about {
-  --wobble: url(#ink3);
   --cut: var(--cut3);
   position: relative;
   display: flex;
@@ -185,7 +183,6 @@
 }
 
 .setting + .setting {
-  --wobble: url(#ink2);
   --cut: var(--cut2);
 }
 

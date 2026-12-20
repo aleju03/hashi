@@ -64,11 +64,7 @@
   margin: 14px 0 18px;
 }
 
-.local-go .key, .local-go .primary {
-  align-self: center;
-}
-
-.local-go .link {
+.local-go .key, .local-go .primary, .local-go .link {
   align-self: center;
 }
 

@@ -1,6 +1,5 @@
-// The plays osu! saved before Hashi was there to send them: found in both games' folders with their
-// maps, shown for the player to go over, then sent behind the new ones. What's being sent is kept on
-// disk: it goes on after a restart, and the results that came meanwhile are asked for then.
+// The plays osu! already had saved, sent behind the new ones. What's being sent is kept on disk, so it
+// goes on after a restart.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,7 +20,6 @@ const FILETIME_TICKS: i64 = 504_911_232_000_000_000;
 #[derive(Default)]
 pub(crate) struct Local {
     scanning: bool,
-    // by game, while it looks
     found: BTreeMap<String, usize>,
     plays: HashMap<String, Saved>,
     job: Option<Job>,
@@ -30,7 +28,6 @@ pub(crate) struct Local {
 
 #[derive(Serialize, Deserialize)]
 struct Job {
-    // tells it from one sent after it
     #[serde(skip)]
     number: u64,
     account: Binding,
@@ -358,11 +355,8 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let plays = match find(b).await {
-        Ok(mut plays) => ask_site(b, &mut plays).await.map(|()| plays),
-        Err(e) => Err(e),
-    };
-    let plays = plays?;
+    let mut plays = find(b).await?;
+    ask_site(b, &mut plays).await?;
     let list: Vec<Value> = plays.iter().map(Saved::public).collect();
     let mut s = b.st();
     s.local.plays = plays.into_iter().map(|p| (p.id.clone(), p)).collect();
@@ -429,6 +423,7 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
 
 async fn find(b: &Arc<Bridge>) -> Result<Vec<Saved>, String> {
     let (replay_dir, lazer_files) = (b.replay_dir(), b.st().reader.lazer_files_dir.clone());
+    let (db, songs) = (replay_dir.ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
     let started = std::time::Instant::now();
     let b2 = b.clone();
     let mut plays = tokio::task::spawn_blocking(move || {
@@ -454,7 +449,6 @@ async fn find(b: &Arc<Bridge>) -> Result<Vec<Saved>, String> {
     .await
     .map_err(|e| e.to_string())??;
     let mut wanted: HashSet<String> = plays.iter().filter(|p| p.chart.is_none()).map(|p| p.md5.clone()).collect();
-    let (db, songs) = (b.replay_dir().ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
     let (listed, wanted, since) = tokio::task::spawn_blocking(move || {
         let saved = db.as_ref().filter(|_| !wanted.is_empty()).and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
         let listed = saved.and(db).and_then(|f| crate::read_capped_sync(&f, 1 << 30).ok()).and_then(|db| listed_charts(&db, &songs, &wanted));
@@ -712,7 +706,6 @@ fn result(item: &Item) -> Option<End> {
 
 fn end(state: Option<&str>, review: Option<&str>, code: &str, message: Option<String>) -> End {
     match code {
-        // hidden on the site until someone there has looked at it
         _ if state == Some("accepted") && review == Some("held") => ("review", None),
         _ if state == Some("accepted") => ("sent", None),
         "duplicate_play" => ("already", None),

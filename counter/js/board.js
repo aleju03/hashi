@@ -185,7 +185,6 @@ function scoreDetail(e) {
       el("a", { href: `${snapshot.connection.origin}/player/${encodeURIComponent(e.username)}`, target: "_blank", rel: "noreferrer" }, "Profile")));
 }
 
-// the same mark as on the site, for a play sent from the ones osu! had saved
 function importedMark() {
   const mark = el("span", { class: "imported", role: "img", title: "Imported from local plays", "aria-label": "Imported from local plays" });
   mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="cloud" d="M8 17.7a4.1 4.1 0 0 1-.7-8.14 5.2 5.2 0 0 1 9.9.9 3.7 3.7 0 0 1-.6 7.24z"/><path d="M12 15.7v-4.6M9.9 12.9l2.1-2.1 2.1 2.1"/></svg>';

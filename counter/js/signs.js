@@ -17,7 +17,7 @@ const SIGN_HEIGHT = 52;
 // kept across redraws, or one would cut a swing short
 let signs = null;
 
-// a board's outline, its wobble drawn in: through the ink filter it would be filtered again at every step of a swing
+// the wobble's in the line: the ink filter would run again at every step of a swing
 function boardLine(w, h, seed) {
   const o = (k) => TIDE[(k * 3 + seed * 7) % TIDE.length] * 0.7;
   return `M8 ${o(0)}Q${w * 0.3} ${o(1)} ${w * 0.5} ${o(2)}T${w - 8} ${o(3)}Q${w} ${o(3)} ${w + o(4)} 8`

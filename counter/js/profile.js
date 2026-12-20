@@ -206,7 +206,6 @@ const accGrade = (a) => (a >= 95 ? ["S", "gold"] : a >= 90 ? ["A", "a"] : a >= 8
 
 function profileBody(d) {
   const root = el("div", { class: "profile-body" });
-  // side by side in a wide window
   const you = el("div");
   const played = el("div");
   // the node is kept while the page is open, and coming back from a play puts it back, which would replay the entrance

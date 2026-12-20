@@ -174,7 +174,7 @@ button {
   cursor: pointer;
 }
 
-/* its wobble drawn in, a filter is slow to paint on every redraw */
+/* no ink filter: it's slow, and every redraw paints it again */
 .switch::before {
   content: "";
   position: absolute;

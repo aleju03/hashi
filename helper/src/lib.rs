@@ -90,11 +90,66 @@ static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 #[doc(hidden)]
 pub fn write_log(line: String) {
     use std::io::Write;
-    let line = format!("[{}] {line}", chrono::Utc::now().format("%H:%M:%S"));
+    let line = format!("[{}] {}", chrono::Utc::now().format("%H:%M:%S"), redact(&line, home_text()));
     println!("{line}");
     if let Some(f) = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         let _ = writeln!(f, "{line}");
     }
+}
+
+// bug reports carry the log, so it never has the player's name from their user folder
+fn home_text() -> &'static str {
+    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| home().to_string_lossy().into_owned())
+}
+
+pub(crate) fn redact_log(text: &str) -> String {
+    redact(text, home_text())
+}
+
+fn redact(text: &str, home: &str) -> String {
+    const ENDS: [char; 7] = ['\\', '/', ',', '"', '\'', ')', '\n'];
+    let mut out = text.to_string();
+    if home.len() > 3 {
+        let (shown, home) = if cfg!(windows) { ("%USERPROFILE%", home.to_ascii_lowercase()) } else { ("~", home.to_string()) };
+        let forward = home.replace('\\', "/");
+        for home in [home.as_str(), forward.as_str()] {
+            let mut from = 0;
+            loop {
+                let seen = if cfg!(windows) { out.to_ascii_lowercase() } else { out.clone() };
+                let Some(at) = seen[from..].find(home).map(|i| i + from) else { break };
+                let end = at + home.len();
+                // /home/jan isn't /home/janet
+                if seen[end..].chars().next().is_none_or(|c| ENDS.contains(&c)) {
+                    out.replace_range(at..end, shown);
+                    from = at + shown.len();
+                } else {
+                    from = end;
+                }
+            }
+        }
+    }
+    // other users' folders, wine's, short 8.3 names, and logs from before
+    let lower = out.to_ascii_lowercase();
+    let mut cuts = vec![];
+    for marker in ["\\users\\", "/users/", "/home/"] {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(marker).map(|i| i + from) {
+            let start = i + marker.len();
+            let before = lower[..i].chars().next_back();
+            let in_url = marker.starts_with('/') && before.is_some_and(|c| c.is_alphanumeric() || ".-_".contains(c));
+            let len = lower[start..].find(ENDS).unwrap_or(lower.len() - start);
+            if !in_url && len > 0 && &lower[start..start + len] != "<user>" {
+                cuts.push(start..start + len);
+            }
+            from = start;
+        }
+    }
+    cuts.sort_by_key(|r| std::cmp::Reverse(r.start));
+    for r in cuts {
+        out.replace_range(r, "<user>");
+    }
+    out
 }
 
 fn open_log_file(dir: &Path) {
@@ -475,7 +530,6 @@ data: {}
             },
             // false once the site said it takes no reports, null before it was asked
             "reports": s.caps.as_ref().map(|c| c.get("bug_reports").is_some_and(Value::is_object)),
-            // the site takes the plays from before
             "localPlays": local::limits(s.caps.as_ref()).is_some(),
             "goals": goals::public(self),
             "plays": items.into_iter().map(|i| queue::public_item(i, &self.env.origin, profile.as_deref())).collect::<Vec<_>>(),
@@ -990,6 +1044,20 @@ fn ui_scale(settings: Option<&types::Settings>) -> u16 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn logs_leave_out_user_folders() {
+        let home = if cfg!(windows) { r"C:\Users\Jane Doe" } else { "/home/jane" };
+        let line = if cfg!(windows) { r"osu! is in c:\users\jane doe\AppData\Local\osu!, its songs in D:\Songs" } else { "osu! is in /home/jane/.local/share/osu-wine/osu!, its songs in /home/jane/Songs" };
+        let want = if cfg!(windows) { r"osu! is in %USERPROFILE%\AppData\Local\osu!, its songs in D:\Songs" } else { "osu! is in ~/.local/share/osu-wine/osu!, its songs in ~/Songs" };
+        assert_eq!(crate::redact(line, home), want);
+        assert_eq!(crate::redact(r"replays: looking in C:\Users\Jane Doe\AppData\Local\osu!\Data\r", "/x/y"), r"replays: looking in C:\Users\<user>\AppData\Local\osu!\Data\r");
+        assert_eq!(crate::redact(r"wine: C:\users\JANEDO~1\osu!", "/x/y"), r"wine: C:\users\<user>\osu!");
+        assert_eq!(crate::redact("in /home/jane, and /Users/jane/osu", "/x/y"), "in /home/<user>, and /Users/<user>/osu");
+        assert_eq!(crate::redact("upload part /api/users/12/replay: 500", "/x/y"), "upload part /api/users/12/replay: 500");
+        assert_eq!(crate::redact("nothing here", "/x/y"), "nothing here");
+        assert_eq!(crate::redact("/home/janet/a and /home/jan/b", "/home/jan"), "/home/<user>/a and ~/b");
+    }
+
     #[tokio::test]
     async fn capped_reads() {
         let dir = std::env::temp_dir().join(format!("mania-bridge-test-{}", uuid::Uuid::new_v4()));

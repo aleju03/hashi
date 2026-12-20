@@ -23,7 +23,8 @@ fn read_log(b: &Bridge, max: usize) -> Option<String> {
     f.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::with_capacity((len - from) as usize);
     f.read_to_end(&mut bytes).ok()?;
-    Some(tail(&bytes, max, from > 0))
+    // logs written before it was left out
+    Some(crate::redact_log(&tail(&bytes, max, from > 0)))
 }
 
 // lossy can grow it past max, so it's cut again, then at a line so the first one is whole

@@ -1,8 +1,6 @@
-// the plays osu! saved before they were sent from here: found on the computer, asked whose they are,
-// then sent. Opened from the settings, and drawn in their place.
-// The helper finds and sends them, so they keep going with the window closed.
+// the plays osu! already had saved. The helper finds and sends them, so they keep going with the page
+// or the whole window closed
 let localPage = null;
-// outlives its page, plays keep going while the player is elsewhere
 let localJob = null;
 // what was found and picked, for when the page is opened again
 let localKept = null;
@@ -84,11 +82,12 @@ async function scanLocal() {
     p.step = localNames(p).some((n) => !n.account) ? "names" : "review";
   } catch {
     // it doesn't look while some are being sent
-    if (await pickUpLocal()) return void (looking = false);
+    if (await pickUpLocal()) return;
     p.error = "Couldn't look for your plays.";
     if (localKept === p) localKept = null;
+  } finally {
+    looking = false;
   }
-  looking = false;
   if (localPage === p) render();
 }
 
@@ -100,7 +99,6 @@ async function askLocal(query = "") {
 
 const tellLocal = (what) => fetch(`${BRIDGE}/local/${what}`, { method: "POST" }).catch(() => {});
 
-// every name the plays are under, the account's first, then by how many
 function localNames(p) {
   const own = localName(snapshot.connection.username);
   const names = new Map();
@@ -113,7 +111,6 @@ function localNames(p) {
   return [...names.values()].sort((a, b) => b.account - a.account || b.plays.length - a.plays.length);
 }
 
-// each play goes or is left out for one reason, whoever played it first
 function localSplit(p) {
   const own = localName(snapshot.connection.username);
   const go = [];
@@ -157,7 +154,7 @@ async function followLocal(job) {
     const now = await askLocal(`?since=${job.results.size}`).catch(() => null);
     if (localJob !== job) return;
     if (now && !now.job) {
-      // the helper started again, what it was sending is gone
+      // connected to another account, the rest aren't sent
       job.stopped = job.over = true;
     } else if (now) {
       for (const [id, result, note] of now.job.results) {
@@ -265,7 +262,7 @@ function localRow(play, note, cls = "", act = null) {
     el("div", { class: "side" }, el("span", { class: "when" }, localDate(play.at)), act));
 }
 
-// kept across redraws, so what's typed and the caret stay
+// kept across redraws, for the caret
 function localSearch(p) {
   return (p.field ??= el("input", {
     class: "board-search local-search", type: "search", spellcheck: "false", placeholder: "Search plays", "aria-label": "Search plays",
@@ -290,7 +287,6 @@ function localLeave(p, play) {
   }, out ? "Put back" : "Leave out");
 }
 
-// everything a search found at once, or back everything that was left out by hand
 function localLeaveAll(p, plays, back) {
   return el("button", {
     class: "link local-all",
@@ -552,16 +548,16 @@ function localView() {
 
 function localSetting() {
   if (!snapshot.localPlays) return null;
+  const going = localRunning() && localProgress(localJob);
   return el("div", { class: "setting" },
     el("div", { class: "text" },
       el("span", { class: "title" }, "Local plays"),
-      el("span", { class: "line" }, localRunning()
-        ? `${localCount(localProgress(localJob).n)} of ${localCount(localProgress(localJob).of)} ${localProgress(localJob).text}.`
+      el("span", { class: "line" }, going
+        ? `${localCount(going.n)} of ${localCount(going.of)} ${going.text}.`
         : "Sends the plays osu! already has saved on this computer.")),
-    el("button", { class: "key go", onclick: () => openLocal() }, localRunning() ? "Open" : "Find them"));
+    el("button", { class: "key go", onclick: () => openLocal() }, going ? "Open" : "Find them"));
 }
 
-// over the plays while local ones are still going
 function localStrip() {
   if (!localRunning()) return null;
   const { n, of, text } = localProgress(localJob);
