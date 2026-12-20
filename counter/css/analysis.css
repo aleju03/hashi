@@ -22,7 +22,7 @@
   --j: var(--j6);
 }
 
-.analysis {
+.analysis, .maker, .trainer {
   padding: 22px 4px 40px;
 }
 
@@ -1036,13 +1036,13 @@
 }
 
 @media (min-width: 980px) {
-  .roomy .area-keys {
+  .roomy .analysis .area-keys {
     grid-area: keys;
     margin-top: 4px;
     padding-top: 0;
   }
 
-  .roomy .area-keys::before {
+  .roomy .analysis .area-keys::before {
     display: none;
   }
 

@@ -3,6 +3,19 @@
   padding: 22px 4px 44px;
 }
 
+.settings.tabbed {
+  padding-top: 18px;
+}
+
+/* no boat below */
+.settings.tabbed:not(.boat) {
+  padding-bottom: 16px;
+}
+
+.ground:has(.tabbed) .shore:not(.moored) {
+  padding-top: 4px;
+}
+
 .settings .head, .notes .head, .report .head {
   display: flex;
   align-items: baseline;
@@ -28,9 +41,123 @@
   color: var(--osu-f1);
 }
 
+.signs {
+  position: relative;
+  display: flex;
+  height: 104px;
+  margin-bottom: 4px;
+}
+
+.ropes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--osu-b1);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.ropes .plank {
+  stroke-width: 5;
+}
+
+.ropes .rope {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.ropes .pole {
+  fill: var(--osu-b3);
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.hang {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  height: 52px;
+  margin: 0 5px;
+  padding: 2px 0 0;
+  border: 0;
+  background: none;
+  color: var(--osu-f1);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.hang:hover, .hang.on {
+  color: #fff;
+}
+
+.hang .hang-wood {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: var(--osu-b3);
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.hang:hover .hang-wood {
+  fill: var(--osu-b1);
+}
+
+.hang.on .hang-wood {
+  fill: hsl(var(--hue), calc(55% * var(--sat)), 42%);
+}
+
+.hang:focus-visible .hang-wood {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
+.hang .doodle {
+  position: relative;
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hang .doodle .dot {
+  fill: currentColor;
+  stroke: none;
+}
+
+.hang:not(.on) .awake, .hang.on .asleep {
+  display: none;
+}
+
+.hang span {
+  position: relative;
+}
+
 .settings .about {
   --wobble: url(#ink3);
+  --cut: var(--cut3);
   position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   margin: 0;
   padding-top: 14px;
   font-size: 12px;
@@ -59,6 +186,7 @@
 
 .setting + .setting {
   --wobble: url(#ink2);
+  --cut: var(--cut2);
 }
 
 .setting .text {
@@ -131,7 +259,7 @@
   flex-shrink: 0;
 }
 
-.group + .setting::before {
+.group + .setting::before, .setting-cols > :first-child > .setting:first-child::before {
   display: none;
 }
 
@@ -153,7 +281,6 @@
   aspect-ratio: 1;
   padding: 0;
   border: 0;
-  --cut: var(--cut3);
   border-radius: 6px 4px 6px 5px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
   cursor: pointer;
@@ -183,7 +310,6 @@
   appearance: none;
 }
 
-  --cut: var(--cut2);
 .strip::-webkit-slider-runnable-track {
   height: 10px;
   border-radius: 6px 4px 6px 5px;
@@ -356,6 +482,36 @@
 }
 
 @media (min-width: 980px) {
+  .roomy .signs {
+    justify-content: space-around;
+    margin-bottom: 16px;
+  }
+
+  .roomy .hang {
+    flex: 0 0 190px;
+    margin: 0;
+  }
+
+  .roomy .setting-cols {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+    align-items: start;
+    margin-bottom: 10px;
+  }
+
+  .roomy .setting-cols > :only-child {
+    grid-column: 1 / -1;
+  }
+
+  .roomy .setting-cols > * > .setting:first-child::before {
+    display: none;
+  }
+
+  .roomy .setting-cols > * > .group:first-child {
+    margin-top: 14px;
+  }
+
   .roomy .ett-cols {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 320px;

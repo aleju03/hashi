@@ -22,6 +22,7 @@ async function loadEtterna() {
 }
 
 function openEtterna() {
+  settingsTab = "app";
   ettPage = { skin: null, speed: null, q: "", busy: false, done: null, error: null };
   render();
   loadEtterna();

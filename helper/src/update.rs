@@ -107,37 +107,43 @@ async fn latest(b: &Arc<Bridge>) -> Result<(Version, Vec<Value>), String> {
     Ok((version, v.get("notes").and_then(Value::as_str).map(changes).unwrap_or_default()))
 }
 
+// 1.2.3-beta counts as 1.2.3
+fn current() -> Option<Version> {
+    VERSION.split(['-', '+']).next().and_then(parse)
+}
+
+// asked: by the player, so one they put off shows again
+pub(crate) async fn check(b: &Arc<Bridge>, asked: bool) -> Result<(), String> {
+    let current = current().ok_or("this copy has no version")?;
+    let (v, changes) = latest(b).await?;
+    let newer = (v > current).then(|| format!("{}.{}.{}", v.0, v.1, v.2));
+    {
+        let mut s = b.st();
+        if s.update.available != newer {
+            s.update.available = newer.clone();
+            s.update.changes = changes;
+        } else if !(asked && s.update.dismissed) {
+            return Ok(());
+        }
+        s.update.dismissed = false;
+    }
+    if let Some(v) = newer {
+        log!("update: Hashi {v} is out");
+    }
+    b.broadcast();
+    Ok(())
+}
+
 pub(crate) fn watch_updates(b: &Arc<Bridge>) {
-    // 1.2.3-beta counts as 1.2.3
-    let Some(current) = VERSION.split(['-', '+']).next().and_then(parse) else { return };
-    if !b.env.update_check {
+    if current().is_none() || !b.env.update_check {
         return;
     }
     let b2 = b.clone();
     b.spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
-            match latest(&b2).await {
-                Ok((v, changes)) => {
-                    let newer = (v > current).then(|| format!("{}.{}.{}", v.0, v.1, v.2));
-                    let changed = {
-                        let mut s = b2.st();
-                        let changed = s.update.available != newer;
-                        if changed {
-                            s.update.available = newer.clone();
-                            s.update.changes = changes;
-                            s.update.dismissed = false;
-                        }
-                        changed
-                    };
-                    if changed {
-                        if let Some(v) = newer {
-                            log!("update: Hashi {v} is out");
-                        }
-                        b2.broadcast();
-                    }
-                }
-                Err(e) => log!("update check: {e}"),
+            if let Err(e) = check(&b2, false).await {
+                log!("update check: {e}");
             }
             tokio::time::sleep(EVERY).await;
         }
@@ -219,6 +225,45 @@ mod tests {
         let found = super::changes(&long);
         assert_eq!(found.len(), super::MAX_CHANGES);
         assert_eq!(found[0]["text"].as_str().unwrap().chars().count(), super::MAX_CHANGE_CHARS);
+    }
+
+    #[tokio::test]
+    async fn asked_for_a_check() {
+        use axum::{extract::State, http::StatusCode, routing::get, Router};
+        use std::sync::{Arc, Mutex};
+        let file = Arc::new(Mutex::new(Some(super::VERSION.to_string())));
+        let app = Router::new()
+            .route(super::LATEST_FILE, get(|State(f): State<Arc<Mutex<Option<String>>>>| async move {
+                match &*f.lock().unwrap() {
+                    Some(v) => (StatusCode::OK, json!({ "version": v, "notes": "### New\n- A thing" }).to_string()),
+                    None => (StatusCode::BAD_GATEWAY, String::new()),
+                }
+            }))
+            .with_state(file.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (b, dir) = crate::auth::tests::test_bridge(&origin);
+
+        super::check(&b, true).await.unwrap();
+        assert_eq!(b.st().update.available, None);
+
+        *file.lock().unwrap() = Some("999.0.0".into());
+        super::check(&b, true).await.unwrap();
+        assert_eq!(b.st().update.available.as_deref(), Some("999.0.0"));
+        assert_eq!(b.st().update.changes.len(), 1);
+
+        super::dismiss(&b);
+        super::check(&b, false).await.unwrap();
+        assert!(b.st().update.dismissed, "it stays put off until it's asked for");
+        super::check(&b, true).await.unwrap();
+        assert!(!b.st().update.dismissed);
+
+        *file.lock().unwrap() = None;
+        assert!(super::check(&b, true).await.is_err());
+        assert_eq!(b.st().update.available.as_deref(), Some("999.0.0"));
+        server.abort();
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

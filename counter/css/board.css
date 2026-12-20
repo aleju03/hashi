@@ -42,6 +42,34 @@
   flex: 1 1 280px;
 }
 
+@media (min-width: 980px) {
+  .roomy .board {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    column-gap: 48px;
+    align-items: start;
+  }
+
+  .roomy .board > .head {
+    grid-column: 1 / -1;
+  }
+
+  .roomy .board-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    grid-area: 2 / 2;
+  }
+
+  .roomy .board-top > .map, .roomy .board-top > .board-filters:has(.board-search) {
+    flex: none;
+  }
+
+  .roomy .board > :last-child {
+    grid-area: 2 / 1;
+  }
+}
+
 .board .map {
   display: flex;
   flex: 1 1 240px;

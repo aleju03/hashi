@@ -767,6 +767,15 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             update::install(b);
             return json(200, &b.snapshot());
         }
+        if path == "/update/check" {
+            return match update::check(b, true).await {
+                Ok(()) => json(200, &b.snapshot()),
+                Err(e) => {
+                    log!("update check: {e}");
+                    empty(502)
+                }
+            };
+        }
         if path == "/update/later" {
             update::dismiss(b);
             return json(200, &b.snapshot());

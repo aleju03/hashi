@@ -888,24 +888,24 @@ function streamSection() {
     control);
   const link = streamLink();
   const input = el("input", { class: "stream-url", readonly: true, value: link, "aria-label": "Stream overlay link", onfocus: (e) => e.target.select() });
-  return [
-    el("p", { class: "group" }, "Stream overlay"),
-    row("Shows", null, segs([["now", "Map and plays"], ["board", "Leaderboard"]], p.view, (v) => setStream((x) => (x.view = v)), "What it shows")),
-    p.view === "board" && row("Rows", null, segs(OV_ROWS, p.rows, (v) => setStream((x) => (x.rows = v)), "Rows"), " sub"),
-    row("Background", null, segs([[0, "None"], [50, "See-through"], [85, "Solid"]], p.bg, (v) => setStream((x) => (x.bg = v)), "Background")),
-    row("Map art", null, switchButton(!!p.art, "Map art", () => setStream((x) => (x.art = x.art ? 0 : 1)))),
-    row("While playing", null, segs(OV_PLAYING, p.playing, (v) => setStream((x) => (x.playing = v)), "While playing")),
-    p.view === "now" && row("Live accuracy", "Each hand's and column's accuracy during a play.", switchButton(!!p.live, "Live accuracy", () => setStream((x) => (x.live = x.live ? 0 : 1)))),
-    p.view === "now" && row("Map density", "How busy the map is along its length, filled in as it's played.", switchButton(!!p.density, "Map density", () => setStream((x) => (x.density = x.density ? 0 : 1)))),
-    p.view === "now" && row("Last play", null, switchButton(!!p.last, "Last play", () => setStream((x) => (x.last = x.last ? 0 : 1)))),
+  return [[
     el("div", { class: "setting stream-link" },
       el("div", { class: "text" },
-        el("span", { class: "title" }, "Link"),
+        el("span", { class: "title" }, "Overlay link"),
         el("span", { class: "line" },
           "Add it in OBS as a Browser Source. Its width sets how big the card is, 400 is a good start. It keeps working while the window is in the tray. ",
           el("a", { class: "link", href: link, target: "_blank", rel: "noreferrer" }, "Preview"))),
       el("div", { class: "stream-copy" },
         input,
         el("button", { class: "key go", onclick: () => copyStreamLink(link, input) }, Date.now() - streamCopiedAt < 1500 ? "Copied" : "Copy"))),
-  ];
+    row("Shows", null, segs([["now", "Map and plays"], ["board", "Leaderboard"]], p.view, (v) => setStream((x) => (x.view = v)), "What it shows")),
+    p.view === "board" && row("Rows", null, segs(OV_ROWS, p.rows, (v) => setStream((x) => (x.rows = v)), "Rows"), " sub"),
+    row("Background", null, segs([[0, "None"], [50, "See-through"], [85, "Solid"]], p.bg, (v) => setStream((x) => (x.bg = v)), "Background")),
+    row("Map art", null, switchButton(!!p.art, "Map art", () => setStream((x) => (x.art = x.art ? 0 : 1)))),
+  ], [
+    row("While playing", null, segs(OV_PLAYING, p.playing, (v) => setStream((x) => (x.playing = v)), "While playing")),
+    p.view === "now" && row("Live accuracy", "Each hand's and column's accuracy during a play.", switchButton(!!p.live, "Live accuracy", () => setStream((x) => (x.live = x.live ? 0 : 1)))),
+    p.view === "now" && row("Map density", "How busy the map is along its length, filled in as it's played.", switchButton(!!p.density, "Map density", () => setStream((x) => (x.density = x.density ? 0 : 1)))),
+    p.view === "now" && row("Last play", null, switchButton(!!p.last, "Last play", () => setStream((x) => (x.last = x.last ? 0 : 1)))),
+  ]];
 }

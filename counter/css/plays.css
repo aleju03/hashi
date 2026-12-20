@@ -78,6 +78,18 @@
   top: -5px;
 }
 
+@media (min-width: 980px) {
+  .roomy .plays {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+  }
+
+  .roomy .play:nth-child(2)::before {
+    display: none;
+  }
+}
+
 .play .cover {
   position: relative;
   flex-shrink: 0;

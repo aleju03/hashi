@@ -41,7 +41,7 @@
   background: transparent;
 }
 
-.done, .done body {
+:root.done, .done body {
   height: 100%;
 }
 
@@ -362,6 +362,22 @@
 
 .blank .dashed {
   stroke-dasharray: 5 6;
+}
+
+.sketches > :last-child {
+  display: none;
+}
+
+@media (min-width: 980px) {
+  .roomy .sketches {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+  }
+
+  .roomy .sketches > :last-child {
+    display: block;
+  }
 }
 
 .nothing .blank + i {
@@ -689,6 +705,18 @@
 
 .roomy main {
   max-width: 1240px;
+}
+
+@media (min-width: 980px) {
+  .roomy .report > :not(.head), .roomy .maker > :not(.head), .roomy .trainer > :not(.head) {
+    max-width: 680px;
+    margin-inline: auto;
+  }
+
+  /* buttons are as wide as their text, so they're moved to where the rest starts */
+  .roomy .maker > .maker-go, .roomy .trainer > .link {
+    margin-left: calc((100% - 680px) / 2);
+  }
 }
 
 /* notices that wait on the player, at the window's bottom over whatever page is open */

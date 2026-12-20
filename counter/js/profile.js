@@ -206,6 +206,9 @@ const accGrade = (a) => (a >= 95 ? ["S", "gold"] : a >= 90 ? ["A", "a"] : a >= 8
 
 function profileBody(d) {
   const root = el("div", { class: "profile-body" });
+  // side by side in a wide window
+  const you = el("div");
+  const played = el("div");
   // the node is kept while the page is open, and coming back from a play puts it back, which would replay the entrance
   setTimeout(() => root.classList.add("settled"), 1800);
   const tip = vizTip(root);
@@ -223,10 +226,11 @@ function profileBody(d) {
     day.acc = day.read ? day.sum / day.read : null;
     days.set(k, day);
   }
-  root.append(idCard(c, d, days, tip));
+  root.append(you, played);
+  you.append(idCard(c, d, days, tip));
   const modes = d.modes;
   if (!modes.length) {
-    root.append(el("p", { class: "lead" }, "Finish a mania map and its replay is read here."));
+    you.append(el("p", { class: "lead" }, "Finish a mania map and its replay is read here."));
     return root;
   }
   const m = modes.find((x) => x.keys === profilePage.keys) ?? modes.reduce((a, b) => (b.plays > a.plays ? b : a));
@@ -244,7 +248,7 @@ function profileBody(d) {
     fitted((w) => dayRiver(m, mine, d.keepDays, w, tip)),
   ];
   const [keys, river] = charts;
-  root.append(...[
+  you.append(...[
     modes.length > 1 && el("div", { class: "profile-modes" }, segs(modes.map((x) => [x.keys, `${x.keys}K`]), m.keys, (k) => {
       profilePage.keys = k;
       profilePage.node = null;
@@ -266,6 +270,8 @@ function profileBody(d) {
       m.release && el("p", { class: "caption" },
         `${Math.round(m.release.early * 100)}% of long notes let go early, spread ±${msText(m.release.sd)} ms.`,
         m.release.breaks > 0 ? ` ${m.release.breaks} of ${m.release.holds} let go in the middle.` : "")),
+  ].filter(Boolean));
+  played.append(...[
     mine.length >= 2 && part("area-days", heading("Day by day"),
       river,
       el("p", { class: "caption" }, "The pink line is your average accuracy each day, the water is how many plays.")),

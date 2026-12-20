@@ -109,6 +109,31 @@ function getUpdate() {
   action(snapshot.update.install ? "update/install" : "update/download");
 }
 
+// what the last press of the button came to: "checking", "latest" or "failed"
+let updateCheck = null;
+
+async function checkUpdate() {
+  updateCheck = "checking";
+  render();
+  try {
+    const res = await fetch(`${BRIDGE}/update/check`, { method: "POST" });
+    if (!res.ok) throw new Error(res.status);
+    snapshot = await res.json();
+    updateCheck = "latest";
+  } catch {
+    updateCheck = "failed";
+  }
+  render();
+}
+
+function updateLink() {
+  const u = snapshot.update;
+  if (u) return !u.step && el("button", { class: "link", disabled: slow, onclick: getUpdate }, `${u.install ? "Update to" : "Get"} ${u.version}`);
+  if (updateCheck === "checking") return el("span", { role: "status" }, "Checking…");
+  if (updateCheck === "latest") return el("span", { role: "status" }, "Up to date");
+  return el("button", { class: "link", onclick: checkUpdate }, updateCheck === "failed" ? "Couldn't check, try again" : "Check for updates");
+}
+
 function update() {
   const u = snapshot.update;
   if (!u || (u.dismissed && !u.step)) return null;
@@ -137,6 +162,7 @@ function update() {
 }
 
 let settingsOpen = false;
+let settingsTab = "account";
 
 const UI_SCALE_MIN = 80;
 const UI_SCALE_MAX = 150;
@@ -276,15 +302,11 @@ function settings(c, host, reconnect) {
     snapshot.uiScale != null && uiScaleSetting(),
     snapshot.songs && songsSetting(),
   ].filter(Boolean);
-  return el("div", { class: "settings" },
-    el("div", { class: "head" },
-      el("p", { class: "say" }, "Settings"),
-      el("button", { class: "link back", onclick: toggleSettings }, "Back to plays")),
-    unsaved && el("p", { class: "status bad" }, unsaved),
-    el("p", { class: "group" }, "Mania Tracker"),
-    c.username
-      ? [
-          sharing(),
+  const etterna = etternaSetting();
+  // each page in two parts, side by side in a wide window
+  const pages = {
+    account: () => c.username
+      ? [sharing(), [
           localSetting(),
           el("div", { class: "setting" },
             el("div", { class: "text" },
@@ -293,43 +315,56 @@ function settings(c, host, reconnect) {
             reconnect
               ? el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect again")
               : el("button", { class: "key danger", disabled: slow, onclick: () => action("disconnect") }, "Disconnect")),
-        ]
-      : el("div", { class: "setting" },
+        ]]
+      : [el("div", { class: "setting" },
           el("div", { class: "text" },
             el("span", { class: "title" }, "Not connected"),
             el("span", { class: "line" }, "Plays aren't sent.")),
-          el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect")),
-    computer.length > 0 && [el("p", { class: "group" }, "This computer"), ...computer],
-    etternaSetting(),
-    el("p", { class: "group" }, "Look"),
-    snapshot.showDans != null && toggle("Show dans", snapshot.showDans, "show-dans", "The dan next to a map's rating."),
-    snapshot.analysis != null && toggle("Analysis", snapshot.analysis, "analysis",
-      "Reads your replays for each play's analysis, goals and your profile."),
-    snapshot.analysis && snapshot.thumb && el("div", { class: "setting sub" },
-      el("div", { class: "text" },
-        el("span", { class: "title" }, "Thumb on the middle key"),
-        el("span", { class: "line" }, "Which hand it counts for in an analysis of 5K, 7K or 9K.")),
-      el("div", { class: "segs" }, ["left", "right"].map((side) => el("button", {
-        class: `seg${snapshot.thumb === side ? " on" : ""}`,
-        "aria-pressed": String(snapshot.thumb === side),
-        disabled: slow,
-        onclick: () => snapshot.thumb !== side && action(`thumb/${side}`),
-      }, side === "left" ? "Left" : "Right")))),
-    snapshot.theme && themeSetting(),
-    streamSection(),
-    el("p", { class: "about" }, `Hashi ${snapshot.version}`,
-      shownNotes().length > 0 && [" · ", el("button", { class: "link", onclick: openNotes }, "What's new")],
-      snapshot.reports !== false && [" · ", el("button", { class: "link", onclick: openReport }, "Report a problem")],
-      " · ", el("a", { class: "link", href: "https://github.com/aleju03/hashi", target: "_blank", rel: "noreferrer" }, "GitHub"),
-      snapshot.update && !snapshot.update.step
-        && [" · ", el("button", { class: "link", disabled: slow, onclick: getUpdate }, `${snapshot.update.install ? "Update to" : "Get"} ${snapshot.update.version}`)],
-));
+          el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect"))],
+    app: () => [computer.slice(0, 3), [computer.slice(3), etterna]],
+    look: () => [[
+      snapshot.showDans != null && toggle("Show dans", snapshot.showDans, "show-dans", "The dan next to a map's rating."),
+      snapshot.analysis != null && toggle("Analysis", snapshot.analysis, "analysis",
+        "Reads your replays for each play's analysis, goals and your profile."),
+      snapshot.analysis && snapshot.thumb && el("div", { class: "setting sub" },
+        el("div", { class: "text" },
+          el("span", { class: "title" }, "Thumb on the middle key"),
+          el("span", { class: "line" }, "Which hand it counts for in an analysis of 5K, 7K or 9K.")),
+        el("div", { class: "segs" }, ["left", "right"].map((side) => el("button", {
+          class: `seg${snapshot.thumb === side ? " on" : ""}`,
+          "aria-pressed": String(snapshot.thumb === side),
+          disabled: slow,
+          onclick: () => snapshot.thumb !== side && action(`thumb/${side}`),
+        }, side === "left" ? "Left" : "Right")))),
+    ], snapshot.theme && themeSetting()],
+    stream: streamSection,
+  };
+  const tabs = [["account", "Account"], (computer.length > 0 || etterna) && ["app", "App"], ["look", "Look"], ["stream", "Stream"]].filter(Boolean);
+  if (!tabs.some(([key]) => key === settingsTab)) settingsTab = "account";
+  return el("div", { class: `settings tabbed${settingsTab === "account" && !c.supporter ? " boat" : ""}` },
+    el("div", { class: "head" },
+      el("p", { class: "say" }, "Settings"),
+      el("button", { class: "link back", onclick: toggleSettings }, "Back to plays")),
+    unsaved && el("p", { class: "status bad" }, unsaved),
+    settingsSigns(tabs, settingsTab, (key) => {
+      settingsTab = key;
+      render();
+    }),
+    el("div", { class: "setting-cols" }, pages[settingsTab]().map((part) => [part].flat(Infinity).filter(Boolean)).filter((part) => part.length).map((part) => el("div", {}, part))),
+    el("p", { class: "about" },
+      el("span", {}, `Hashi ${snapshot.version}`),
+      updateLink(),
+      shownNotes().length > 0 && el("button", { class: "link", onclick: openNotes }, "What's new"),
+      snapshot.reports !== false && el("button", { class: "link", onclick: openReport }, "Report a problem"),
+      el("a", { class: "link", href: "https://github.com/aleju03/hashi", target: "_blank", rel: "noreferrer" }, "GitHub")));
 }
 
 function toggleSettings() {
   settingsOpen = !settingsOpen;
   ettPage = localPage = null;
   if (settingsOpen) {
+    settingsTab = "account";
+    if (updateCheck !== "checking") updateCheck = null;
     loadEtterna();
     goalsOpen = false;
     notesOpen = reportOpen = false;

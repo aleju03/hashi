@@ -2,6 +2,27 @@
   padding: 22px 4px 0;
 }
 
+@media (min-width: 980px) {
+  .roomy .notes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+    align-items: start;
+  }
+
+  .roomy .notes > .head {
+    grid-column: 1 / -1;
+  }
+
+  .roomy .notes > .letter {
+    margin-top: 8px;
+  }
+
+  .roomy .notes .group {
+    margin-top: 8px;
+  }
+}
+
 .letter {
   position: relative;
   isolation: isolate;

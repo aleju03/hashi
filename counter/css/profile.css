@@ -43,7 +43,27 @@
   animation: none !important;
 }
 
-.profile-body > .lead {
+@media (min-width: 980px) {
+  .roomy .profile-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+    align-items: start;
+  }
+}
+
+@media (min-width: 980px) {
+  .roomy .profile-body > :last-child > .part:first-child {
+    margin-top: 0;
+    padding-top: 0;
+  }
+
+  .roomy .profile-body > :last-child > .part:first-child::before {
+    display: none;
+  }
+}
+
+.profile-body .lead {
   margin-top: 18px;
 }
 

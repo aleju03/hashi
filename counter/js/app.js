@@ -172,7 +172,7 @@ function home(c, host) {
             el("p", { class: "lead" }, snapshot.sendPlays
               ? "Finish a map and it shows up here."
               : `The maps you finish stay off your profile, but still show up here${snapshot.analysis ? " with their analysis" : ""}.`),
-            waiting(), el("i"), el("i"), el("i"))]);
+            el("div", { class: "sketches" }, [0, 1].map(() => el("div", {}, waiting(), el("i"), el("i"), el("i")))))]);
 }
 
 // a different view opens at its top, not wherever the last one was scrolled to
@@ -246,9 +246,9 @@ function draw() {
   }
 
   if (atHome) {
-    app.append(el("div", { class: "ground" }, home(c, host), shore(settingsOpen && !c.supporter, sentBottle())));
-    const view = settingsOpen ? (ettPage ? "etterna" : localPage ? "local" : "settings") : notesOpen ? "notes" : reportOpen ? "report" : goalsOpen ? "goals" : profilePage ? "profile" : skinPage ? "skin" : cutter ? "cut" : board ? "board" : maker ? "maker" : trainer ? "trainer" : analysis ? `analysis ${analysis.id}` : "plays";
-    document.documentElement.classList.toggle("roomy", !!(analysis || skinPage || cutter || (settingsOpen && (ettPage || localPage))) && ROOMY.matches);
+    app.append(el("div", { class: "ground" }, home(c, host), shore(settingsOpen && settingsTab === "account" && !localPage && !c.supporter, sentBottle())));
+    const view = settingsOpen ? (ettPage ? "etterna" : localPage ? "local" : `settings ${settingsTab}`) : notesOpen ? "notes" : reportOpen ? "report" : goalsOpen ? "goals" : profilePage ? "profile" : skinPage ? "skin" : cutter ? "cut" : board ? "board" : maker ? "maker" : trainer ? "trainer" : analysis ? `analysis ${analysis.id}` : "plays";
+    document.documentElement.classList.toggle("roomy", ROOMY.matches);
     if (view !== shownView) (document.documentElement.classList.contains("framed") ? app : document.scrollingElement).scrollTop = 0;
     shownView = view;
     fitPage();
