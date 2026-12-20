@@ -376,8 +376,8 @@
   display: block;
   height: 10px;
   margin-top: 62px;
-  background: var(--rule);
-  filter: var(--wobble);
+  background: var(--osu-b3);
+  clip-path: var(--cut);
   opacity: 0.55;
 }
 
@@ -387,10 +387,12 @@
 
 .nothing i:nth-of-type(2) {
   --wobble: url(#ink2);
+  --cut: var(--cut2);
 }
 
 .nothing i:nth-of-type(3) {
   --wobble: url(#ink3);
+  --cut: var(--cut3);
 }
 
 .pinned {
@@ -503,6 +505,16 @@
 
 .framed .corner {
   top: calc(var(--titlebar) + 8px);
+}
+
+/* what scrolls under the buttons would be unreadable, and so would they */
+.scrolled .corner::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -8px -8px -2px;
+  background: var(--osu-b5);
+  box-shadow: 0 0 6px 6px var(--osu-b5);
 }
 
 .corner button {
@@ -682,14 +694,15 @@
 /* notices that wait on the player, at the window's bottom over whatever page is open */
 .toasts {
   position: fixed;
-  left: 50%;
+  /* whole pixels: half of one blurs the small text */
+  left: calc(50vw - min(190px, 50vw - 16px));
+  left: round(down, calc(50vw - min(190px, 50vw - 16px)), 1px);
   bottom: 20px;
   z-index: 60;
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: min(380px, calc(100vw - 32px));
-  transform: translateX(-50%);
   pointer-events: none;
 }
 
@@ -747,9 +760,9 @@
 }
 
 .toast-label {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
 }

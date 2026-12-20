@@ -65,7 +65,7 @@
   --bad: #fda4af; /* rose-300 */
   --ink: hsl(var(--hue), calc(18% * var(--sat)), 88%);
   --wobble: url(#ink1);
-  --rule: linear-gradient(var(--osu-b3), var(--osu-b3)) center / 100% 2px no-repeat;
+  --cut: var(--cut1);
   color-scheme: dark;
 }
 
@@ -154,8 +154,8 @@ button {
   left: 0;
   right: 0;
   height: 10px;
-  background: var(--rule);
-  filter: var(--wobble);
+  background: var(--osu-b3);
+  clip-path: var(--cut);
 }
 
 .still {
@@ -170,9 +170,18 @@ button {
   padding: 0;
   border: 0;
   border-radius: 9999px;
-  background: var(--osu-b1);
+  background: none;
   cursor: pointer;
-  filter: url(#ink);
+}
+
+/* its wobble drawn in, a filter is slow to paint on every redraw */
+.switch::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--osu-b1);
+  clip-path: path("M11 .7Q20 -.2 29 .4Q39.7 .8 39.4 11.3Q39.5 21.7 28.6 21.3Q19 22.2 11.4 21.4Q.5 21.8 .6 10.8Q.6 .6 11 .7z");
 }
 
 .switch i {
@@ -186,7 +195,7 @@ button {
   transition: transform 0.15s;
 }
 
-.switch.on {
+.switch.on::before {
   background: var(--accent);
 }
 

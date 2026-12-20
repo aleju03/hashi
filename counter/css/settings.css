@@ -153,6 +153,7 @@
   aspect-ratio: 1;
   padding: 0;
   border: 0;
+  --cut: var(--cut3);
   border-radius: 6px 4px 6px 5px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
   cursor: pointer;
@@ -182,6 +183,7 @@
   appearance: none;
 }
 
+  --cut: var(--cut2);
 .strip::-webkit-slider-runnable-track {
   height: 10px;
   border-radius: 6px 4px 6px 5px;

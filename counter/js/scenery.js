@@ -146,26 +146,44 @@ function support() {
   return el("span", { class: "support-dock" }, node, link({ class: "support-say" }, "Become a supporter"));
 }
 
+// the water's line, its wobble drawn in: through the ink filter, each move of it or the fish had the
+// whole strip filtered again, a full core of it
+const TIDE = [0.9, -1.2, 0.3, 1.4, -0.6, -1.3, 0.7, 0.2, -1, 1.2, -0.3, 0.8, -1.4, 0.5, 1.1, -0.8, 0.1, 1.3, -1.1, -0.2];
+const TIDE_WIDTH = TIDE.length * 20;
+const TIDE_LINE = TIDE.map((y, i) => {
+  const rise = TIDE[(i + 1) % TIDE.length] - y;
+  return `q10 ${((i % 2 ? 3 : -3) + rise / 2).toFixed(2)} 20 ${rise.toFixed(2)}`;
+}).join("");
+
+// the lines between rows, cut out with their wobble for the same reason. 1-3 so neighbours differ
+for (const n of [1, 2, 3]) {
+  const steps = Math.ceil((Math.max(screen.width, 1920) * 1.25) / 20);
+  const edge = (y) => Array.from({ length: steps + 1 }, (_, i) => `${i * 20} ${(y + TIDE[(i * 3 + n * 7) % TIDE.length] * 0.5).toFixed(2)}`);
+  document.documentElement.style.setProperty(`--cut${n}`, `path("M${edge(4).join("L")}L${edge(6).reverse().join("L")}z")`);
+}
+
 function shore(boat = false, away = null) {
   const node = el("div", { class: "shore" });
   const width = Math.max(innerWidth, 400);
   // as wide as the window could ever get
   const water = Math.max(screen.width, width);
-  node.innerHTML = `<svg width="100%" height="72" aria-hidden="true"><g class="still">
+  node.innerHTML = `<svg width="100%" height="72" aria-hidden="true">
     <svg y="100%" overflow="visible">
-      <path class="water" d="M-40 -66q10-3 20 0${"t20 0".repeat(Math.ceil(water / 20) + 6)}V10H-40z" style="${loop(9000)}"/>
+      <path class="water" d="M-40 ${-66 + TIDE[0]}${TIDE_LINE.repeat(Math.ceil((water + 40) / TIDE_WIDTH) + 1)}V10H-40z" style="${loop(90000)}"/>
       <g transform="translate(0 -56)"><g class="fish" style="--from: -40px; --to: ${width + 40}px; ${loop(88 * (width + 80))}"><path d="M-10 0q9-9 19 0q-10 9-19 0zM-10 0l-7-5v10z"/><circle cx="4" cy="-1" r="1"/></g></g>
-      <path class="line" d="M28 0q-5-10 0-19t0-17t1-12M40 0q4-9 0-15t1-13M52 0q-3-6 0-11"/>
-      <svg x="64%" overflow="visible">
+    </svg>
+    <svg y="100%" overflow="visible">
+      <path class="line still" d="M28 0q-5-10 0-19t0-17t1-12M40 0q4-9 0-15t1-13M52 0q-3-6 0-11"/>
+      <svg x="64%" overflow="visible"><g class="still">
         <rect class="sunk" x="-34" y="-11" width="22" height="7" rx="1.5" transform="rotate(-5 -23 -7)"/>
         <rect class="sunk" x="6" y="-10" width="22" height="7" rx="1.5" transform="rotate(4 17 -6)"/>
-      </svg>
+      </g></svg>
       <svg x="100%" overflow="visible">
-        <path class="line" d="M-32 0q-4-9 0-16t0-14t1-10M-44 0q4-7 0-12t1-10"/>
-        <rect class="sunk" x="-98" y="-12" width="22" height="7" rx="1.5" transform="rotate(-10 -87 -8)"/>
+        <path class="line still" d="M-32 0q-4-9 0-16t0-14t1-10M-44 0q4-7 0-12t1-10"/>
+        <rect class="sunk still" x="-98" y="-12" width="22" height="7" rx="1.5" transform="rotate(-10 -87 -8)"/>
       </svg>
     </svg>
-  </g></svg>`;
+  </svg>`;
   if (boat) node.append(support());
   if (away) node.append(away);
   return node;
@@ -270,6 +288,7 @@ function scrollbar() {
   const MIN = 40;
   const update = () => {
     const p = page();
+    document.documentElement.classList.toggle("scrolled", p.scrollTop > 0);
     const over = p.scrollHeight - p.clientHeight;
     bar.hidden = over <= 1;
     if (bar.hidden) return;

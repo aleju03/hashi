@@ -545,16 +545,18 @@
   left: 0;
   right: 0;
   height: 10px;
-  background: var(--rule);
-  filter: var(--wobble);
+  background: var(--osu-b3);
+  clip-path: var(--cut);
 }
 
 .part:nth-of-type(3n + 2) {
   --wobble: url(#ink2);
+  --cut: var(--cut2);
 }
 
 .part:nth-of-type(3n) {
   --wobble: url(#ink3);
+  --cut: var(--cut3);
 }
 
 .part-head {
@@ -966,8 +968,8 @@
   left: 0;
   right: 0;
   height: 10px;
-  background: var(--rule);
-  filter: var(--wobble);
+  background: var(--osu-b3);
+  clip-path: var(--cut);
   opacity: 0.6;
 }
 

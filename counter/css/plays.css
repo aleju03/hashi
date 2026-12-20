@@ -66,10 +66,12 @@
 
 .play:nth-child(3n + 2) {
   --wobble: url(#ink2);
+  --cut: var(--cut2);
 }
 
 .play:nth-child(3n) {
   --wobble: url(#ink3);
+  --cut: var(--cut3);
 }
 
 .play + .play::before {
@@ -207,8 +209,8 @@
   left: 0;
   right: 0;
   height: 10px;
-  background: var(--rule);
-  filter: url(#ink2);
+  background: var(--osu-b3);
+  clip-path: var(--cut2);
 }
 
 .pager .link {

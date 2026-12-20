@@ -44,8 +44,8 @@
   left: 0;
   right: 0;
   height: 10px;
-  background: var(--rule);
-  filter: url(#ink2);
+  background: var(--osu-b3);
+  clip-path: var(--cut2);
 }
 
 .goal .goal-x {

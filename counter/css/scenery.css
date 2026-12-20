@@ -578,7 +578,14 @@
   fill: var(--osu-b4);
   fill-opacity: 0.6;
   stroke: var(--osu-b3);
-  animation-timing-function: steps(20);
+  animation-name: tide;
+  animation-timing-function: steps(200);
+}
+
+@keyframes tide {
+  to {
+    transform: translateX(-400px);
+  }
 }
 
 .shore .line, .shore .fish {

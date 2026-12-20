@@ -525,7 +525,7 @@ document.addEventListener("keydown", (ev) => {
   const page = skinPage;
   const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
   const e = page?.edits?.[page.keys];
-  if (!by || !page.live || e?.sideAt == null || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.closest?.("input, textarea, select")) return;
+  if (!by || !page?.live || e?.sideAt == null || ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.closest?.("input, textarea, select")) return;
   const which = skinSideWhich(e);
   const list = e.sides?.[which] ?? skinSideOwn(page, which);
   const moving = skinSidePicked(e).map((i) => list[i]).filter(Boolean);
