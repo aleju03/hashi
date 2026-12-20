@@ -6,6 +6,12 @@ let boardTimer = 0;
 // which of a map's boards: speed "ht", "dt" or none (nomod and DT together), plus Invert, Hold Off, No Release
 const boardKey = (b) => `${b.md5}?speed=${b.speed ?? ""}&mods=${(b.mods ?? []).join(",")}`;
 const BOARD_PAGE = 50;
+const BOARD_MODS = { HT: "Half Time", DT: "Double Time", HO: "Hold Off", IN: "Invert", NR: "No Release" };
+const boardMods = (b) => [b.speed?.toUpperCase(), ...(b.mods ?? [])].filter(Boolean);
+function nobodyPlayed(b) {
+  const mods = boardMods(b).map((m) => BOARD_MODS[m] ?? m);
+  return `Nobody has played this map${mods.length ? ` with ${mods.join(" and ")}` : ""} yet.`;
+}
 const boardFilters = (b) => `&offset=${b.offset}&country=${b.country ?? ""}&friends=${b.friends ? 1 : 0}${b.q ? `&q=${encodeURIComponent(b.q)}` : ""}`;
 const countryNames = (() => {
   try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; }
@@ -341,8 +347,7 @@ function boardView() {
       el("span", { class: "artist" }, data?.artist ?? map.artist)),
     el("div", { class: "facts" },
       diff && el("span", {}, diff),
-      (board.speed || board.mods.length > 0) && el("span", { class: "mods", title: "Only plays with these mods" },
-        [board.speed && { ht: "HT", dt: "DT" }[board.speed], ...board.mods].filter(Boolean).map(modBadge)),
+      boardMods(board).length > 0 && el("span", { class: "mods", title: "Only plays with these mods" }, boardMods(board).map((m) => modBadge(m))),
       players && el("span", { class: "players" }, players)));
   const filtered = board.friends || board.country || board.q;
   const scope = data && !data.unsupported && !data.unknown && boardScope();
@@ -360,7 +365,7 @@ function boardView() {
     body = el("p", { class: "lead" }, "Load your osu! friends on Mania Tracker first, from a map's leaderboard there.",
       board.siteUrl && [" ", el("a", { class: "link", href: board.siteUrl, target: "_blank", rel: "noreferrer" }, "Open this map there")]);
   } else if (!data.entries.length) {
-    body = el("p", { class: "lead" }, filtered ? "No tracked plays match." : "Nobody has played this map yet.");
+    body = el("p", { class: "lead" }, filtered ? "No tracked plays match." : nobodyPlayed(board));
   } else {
     const last = Math.max(0, data.entries.length - board.perPage);
     // kept until the list moves, the page size can still change once it's drawn

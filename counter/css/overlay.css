@@ -767,6 +767,15 @@
   text-overflow: ellipsis;
 }
 
+.ov-board-head .mods {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: center;
+  gap: 2px;
+  /* no taller than the title, so the rows don't move when a mod's picked */
+  margin: -4px 0;
+}
+
 .ov-board-head .count {
   flex-shrink: 0;
   color: var(--osu-f1);

@@ -341,6 +341,7 @@ function ovBoard(map) {
   const { data } = board;
   const head = el("div", { class: "ov-board-head" },
     el("span", { class: "title" }, map.title ?? "Unknown"),
+    boardMods(board).length > 0 && el("span", { class: "mods", title: "Only plays with these mods" }, boardMods(board).map((m) => modBadge(m))),
     data?.entries?.length > 0 && el("span", { class: "count" }, `${data.total} ${data.total === 1 ? "player" : "players"}`));
   let list;
   if (board.error) list = el("p", { class: "ov-empty" }, board.error);
@@ -348,7 +349,7 @@ function ovBoard(map) {
   else if (!data) list = ov.rows ? el("ol", { class: "ov-standings stale", "aria-label": "Loading" }, ov.rows.map((e) => ovStanding(e.e, e.mine, true)))
     : el("ol", { class: "ov-standings", "aria-label": "Loading" }, Array.from({ length: ov.set.rows }, () => el("li", { class: "ov-standing" })));
   else if (data.unsupported || data.unknown) list = el("p", { class: "ov-empty" }, "Mania Tracker has no leaderboard for this map.");
-  else if (!data.entries.length) list = el("p", { class: "ov-empty" }, "Nobody has played this map yet.");
+  else if (!data.entries.length) list = el("p", { class: "ov-empty" }, nobodyPlayed(board));
   else {
     const mine = data.entries.findIndex((e) => e.username === snapshot.connection.username);
     const room = Math.max(1, ov.set.rows - (data.self && mine < 0 ? 1 : 0));
