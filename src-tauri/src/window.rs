@@ -516,8 +516,7 @@ mod hypr {
     }
 }
 
-// the card is above the game, not above what's opened over it: it goes behind a window in front that
-// covers it, and back on top with the game. behind, not hidden, for a second screen
+// the card goes behind a window that covers it, and back on top with the game
 #[cfg(windows)]
 mod front {
     use super::*;
@@ -529,7 +528,7 @@ mod front {
         WS_EX_TOPMOST,
     };
 
-    // for a window moved over the card, which nothing tells of. one coming to the front does
+    // a window moved over the card raises no event
     const CHECK_EVERY_MS: u32 = 150;
     // an overlay closed and opened again leaves the thread of the one before
     static LATEST: AtomicU64 = AtomicU64::new(0);
@@ -570,15 +569,13 @@ mod front {
                 };
                 on_top = up;
                 if up {
-                    // at once, the game has just come up over it
                     // SAFETY: a window closed meanwhile makes it fail, nothing else
                     unsafe { SetWindowPos(card as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
                 }
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     let Some(w) = handle.get_webview_window(OVERLAY) else { return };
-                    // away from the game it's a window like any other: a click brings it up, and a
-                    // click on what it covers puts it back behind
+                    // away from the game a click brings it up like any other window
                     let _ = w.set_focusable(!up);
                     let _ = w.set_always_on_top(up);
                     // only off the top, it'd still be above every ordinary window

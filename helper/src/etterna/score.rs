@@ -31,7 +31,7 @@ pub(crate) fn read_inputs(gz: &[u8]) -> Option<Inputs> {
     let mut lines = text.lines();
     let head: Vec<&str> = lines.next()?.split_whitespace().collect();
     let rate: f64 = head.get(2)?.parse().ok()?;
-    // Etterna's clock runs behind the chart's by the global offset, in real seconds
+    // Etterna's clock runs behind the chart's by the global offset
     let behind = head.get(4).and_then(|g| g.parse::<f64>().ok()).unwrap_or(0.0) * rate;
     let mut out = Inputs {
         chart_key: head.first()?.to_string(),
@@ -70,8 +70,7 @@ fn mirrored(mods: &[String]) -> bool {
     mods.iter().any(|m| m.eq_ignore_ascii_case("Mirror"))
 }
 
-// the columns held. A column can have two keys in Etterna: each press of either hits a note, and
-// the column is held until both are up
+// a column can have two keys in Etterna, and is held until both are up
 #[derive(Default)]
 pub(crate) struct Held {
     keys: [u8; 32],
@@ -80,7 +79,7 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    // the frames a key's change makes: (ms, columns down)
+    // (ms, columns down)
     pub fn change(&mut self, col: usize, press: bool, ms: f64) -> Vec<(f64, u32)> {
         let Some(keys) = self.keys.get_mut(col) else { return vec![] };
         let bit = 1u32 << col;
@@ -170,7 +169,7 @@ pub(crate) fn osr(md5: &str, player: &str, keys: usize, inputs: &Inputs, judged:
     out
 }
 
-// Etterna's timing window scale, J4 being 1, as its settings were last saved. It plays J1 to J3 as J4
+// J4 is 1, and Etterna plays J1 to J3 as J4. Its settings on disk can be behind the running game
 pub(crate) fn judge_scale(root: &Path) -> Option<f64> {
     preference(root, "TimingWindowScale").filter(|s| *s > 0.0).map(|s| s.min(1.0))
 }
@@ -336,7 +335,6 @@ pub(crate) fn prepare(root: &Path, eval: &Value, since_ms: i64, wait: bool) -> R
         return Err(format!("played at {rate}x"));
     }
     let version = eval.get("version").and_then(Value::as_str).and_then(|v| v.split_whitespace().next()).unwrap_or_default();
-    // the settings on disk can be behind the ones the play ran with
     let scale = eval.pointer("/play/timing_scale").and_then(Value::as_f64).filter(|s| *s > 0.0).or_else(|| judge_scale(root));
     let mut etterna = json!({
         "rate": rate,
@@ -488,9 +486,7 @@ mod tests {
             let mut held = Held::default();
             changes.iter().flat_map(|c| held.change(c.0, c.1, c.2)).collect::<Vec<_>>()
         };
-        // the second key lets the column go just before it, and it stays held until both are up
         assert_eq!(frames(&[(0, true, 10.0), (0, true, 30.0), (0, false, 50.0), (0, false, 70.0)]), [(10.0, 1), (29.0, 0), (30.0, 1), (70.0, 0)]);
-        // not before the frame ahead of it
         assert_eq!(frames(&[(0, true, 10.0), (1, true, 29.5), (0, true, 30.0)]), [(10.0, 1), (29.5, 3), (29.5, 2), (30.0, 3)]);
         assert_eq!(frames(&[(0, true, 10.0), (0, true, 10.0)]), [(10.0, 1), (10.0, 0), (10.0, 1)]);
         // a key held from before the play

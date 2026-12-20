@@ -972,7 +972,6 @@
   pointer-events: none;
 }
 
-/* over a result, in the gap the result leaves under the map */
 .ov-density.between {
   position: relative;
   inset: auto;

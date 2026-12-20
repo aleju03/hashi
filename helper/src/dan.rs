@@ -20,7 +20,7 @@ struct Wanted {
     md5: String,
     rate: f64,
     od: Option<&'static str>,
-    // Invert or Hold Off, which make another chart
+    // "IN" or "HO"
     convert: Option<&'static str>,
 }
 
@@ -151,7 +151,7 @@ async fn rated(b: &Arc<Bridge>, head: Value, path: &std::path::Path, od: Option<
     rate_text(b, key, head, text, rate, od, None).await
 }
 
-// the chart lazer's Invert ("IN") or Hold Off ("HO") makes of a map, as a .osu
+// the .osu lazer's Invert ("IN") or Hold Off ("HO") makes of a map
 fn converted(text: &str, acronym: &str) -> Option<String> {
     let mut chart = crate::beatmap::parse_chart(text).ok()?;
     chart.timing_points.sort_by(|a, b| a.time.total_cmp(&b.time));

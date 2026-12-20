@@ -90,7 +90,7 @@ pub(crate) struct ReaderState {
     clock_paused: [Option<bool>; 2],
     clock_sent_at: [i64; 2],
     ett_music_ms: Option<i64>,
-    // how far Etterna's clock runs behind the chart's, its global offset, and whether a press has told
+    // Etterna's global offset, from its settings until a press near a note gives the one in use
     pub ett_behind_ms: f64,
     ett_behind_read: bool,
     pub lazer_files_dir: PathBuf,
@@ -352,7 +352,6 @@ fn convert_selected(e: &Value) -> Option<EttChart> {
 pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
     let reset = ev.get("reset").and_then(Value::as_bool) == Some(true);
     let root = if reset { crate::etterna::locate() } else { None };
-    // the settings on disk can be behind the ones the play runs with
     let scale = ev.get("scale").and_then(Value::as_f64).filter(|s| *s > 0.0).or_else(|| crate::etterna::score::judge_scale(root.as_ref()?));
     let mut s = b.st();
     let settings = s.config.settings.clone();
@@ -414,7 +413,7 @@ pub fn on_etterna_events(b: &Arc<Bridge>, ev: &Value) {
     }
 }
 
-// the first press near a note gives it: the note's time and how far off it Etterna had the press
+// from the first press near a note, which Etterna keeps with how far off it was
 fn behind_ms(ev: &Value, rate: f64, note_ms: impl Fn(i64) -> f64) -> Option<f64> {
     ev.get("inputs")?.as_array()?.iter().find_map(|i| {
         let row = i.get(3)?.as_i64().filter(|r| *r >= 0)?;

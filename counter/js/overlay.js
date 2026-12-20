@@ -21,7 +21,7 @@ const OV_LINES_MAX = 3;
 const OV_THIN_SEE = 45;
 const OV_ZOOM_RANGE = [50, 300];
 const OV_ROWS_RANGE = [3, 30];
-// how much bigger the leaderboard's rows can be made. past the most, the card is under its least width
+// any bigger and the card is under its least width
 const OV_BOARD_ZOOM_RANGE = [0.7, 1.4];
 // the card's buttons grow with it up to here: any bigger and they cover what a big card shows
 const OV_TOOLS_ZOOM = 1.2;
@@ -74,10 +74,10 @@ const ov = {
   boxZ: 1,
   growH: 0,
   shrinking: false,
-  // the player dragging the window's size, and the height they left a map's leaderboard at
   dragging: false,
+  // the height the player left a map's leaderboard at
   kept: null,
-  // how tall the window can get before it's off the screen's bottom, from where the leaderboard opened
+  // how tall the window can get before it's off the screen
   room: Infinity,
   art: { md5: null, src: null },
   card: null,
@@ -305,7 +305,7 @@ function ovNow(map) {
   const opened = last && !playing && !STREAM && ov.lastOpen === last.id;
   const result = !live && ov.set.last && (fresh || opened);
   const head = map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty);
-  // under a whole result it'd read as that play's, so it stays with the map it's of
+  // under a result it'd read as that play's
   const density = map && ovDensity();
   if (density) density.classList.toggle("between", !!result);
   return [
@@ -547,7 +547,7 @@ function ovFitNow(card) {
   ov.layout = { side: best.layout.side, stack: best.layout.stack, lines: best.layout.above ? got.lines : 1, above: best.layout.above };
 }
 
-// how many rows the leaderboard has to show, null until it's loaded
+// null until it's loaded
 function ovBoardRows() {
   const { data, error } = board ?? {};
   if (!data) return error ? 0 : null;
@@ -555,18 +555,16 @@ function ovBoardRows() {
   return (data.entries?.length ?? 0) + (own ? 1 : 0);
 }
 
-// the leaderboard is as big as the window is wide, which grows down for the rows there are, up to
-// boardRows. while it loads the window stays as it is, so it only moves once
+// while it loads the window stays as it is, so it only moves once
 function ovFitBoard(card, box) {
   ovSetZoom(card, ovZoomIn((innerWidth / OV_WIDTH) * ov.set.boardZoom));
   const list = card.querySelector(".ov-board-body");
   if (!list) return false;
   const tall = (node) => (node ? ovUnzoomed(card, node.getBoundingClientRect().height) : 0);
   const rest = tall(card) - tall(list);
-  // a row opened into its score
   const detail = tall(list.querySelector(".ov-standing-detail"));
   const [fewest, most] = OV_ROWS_RANGE;
-  // a px over: a scaled screen can round the window a little under what it was asked to be
+  // a scaled screen can round the window a px under what it was asked to be
   const fits = (height, less = 0) => Math.floor(((height + 1) / ov.z - rest - less) / OV_ROW_PX);
   if (ov.dragging) ov.growH = ov.sent.grow;
   else if (card.querySelector(".ov-board-head")) {
@@ -583,7 +581,6 @@ function ovFitBoard(card, box) {
   // its rows are the ones the window is growing to, so they don't wait for it
   const easing = ov.growH !== ov.sent.grow || (!ov.dragging && Date.now() - ov.askedAt < 800);
   const height = easing ? ov.growH || box : innerHeight;
-  // shorter than the fewest rows: smaller
   const short = fits(height) < fewest;
   const rows = short ? fewest : Math.max(fewest, Math.min(most, fits(height, detail)));
   if (short) ovSetZoom(card, ovZoomIn(height / (rest + rows * OV_ROW_PX)));
@@ -788,8 +785,7 @@ if (OVERLAY && !STREAM) {
     const onBoard = !!ov.card?.classList.contains("view-board");
     const [w, h] = ov.sent.size.split("x").map(Number);
     const same = Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - ((onBoard && ov.sent.grow) || h)) < 2;
-    // the settings' own size isn't the player's, nor one grown for what they opened. the leaderboard's
-    // is, as the rows it shows
+    // the settings' own size isn't the player's, nor one grown for a result
     const theirs = !(Date.now() - ov.askedAt < 800 || same || ov.open || ov.sent.open || (ov.sent.grow && !onBoard) || ov.shrinking);
     if (theirs) ov.dragging = true;
     if (ov.card && !ov.holding) render();
@@ -800,7 +796,7 @@ if (OVERLAY && !STREAM) {
       const grown = onBoard && innerHeight > ov.set.box[1] + 1;
       if (onBoard) {
         ov.kept = board && { key: boardKey(board), height: innerHeight };
-        // a list that ends before the window does says nothing of how many rows they want
+        // a short list says nothing of how many rows they want
         if (ov.set.rows > ov.set.boardRows || ovBoardRows() > ov.set.rows) ov.set.boardRows = ov.set.rows;
       }
       ov.set.box = [innerWidth, grown ? ov.set.box[1] : innerHeight];
@@ -819,7 +815,7 @@ if (OVERLAY && !STREAM) {
   });
 }
 
-// the leaderboard's rows bigger or smaller, 0 for as they were
+// 0 puts it back
 function ovZoomBoard(by) {
   const [least, most] = OV_BOARD_ZOOM_RANGE;
   const to = by ? Math.max(least, Math.min(most, Math.round((ov.set.boardZoom + by * 0.1) * 10) / 10)) : 1;
@@ -836,7 +832,7 @@ if (OVERLAY && !STREAM) {
     e.preventDefault();
     ovZoomBoard(by);
   });
-  // the keys go to the game while it's in front, the wheel to what's under the pointer
+  // the game has the keyboard while it's in front, not the wheel
   let turned = 0;
   addEventListener("wheel", (e) => {
     if (!e.ctrlKey || !onBoard()) return;
