@@ -21,6 +21,8 @@ const OV_LINES_MAX = 3;
 const OV_THIN_SEE = 45;
 const OV_ZOOM_RANGE = [50, 300];
 const OV_ROWS_RANGE = [3, 30];
+// how much bigger the leaderboard's rows can be made. past the most, the card is under its least width
+const OV_BOARD_ZOOM_RANGE = [0.7, 1.4];
 // the card's buttons grow with it up to here: any bigger and they cover what a big card shows
 const OV_TOOLS_ZOOM = 1.2;
 const OV_PLAYING = [["show", "Show"], ["fade", "Fade"], ["hide", "Hide"]];
@@ -50,7 +52,7 @@ function streamSettings() {
 }
 
 const ov = {
-  set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, boardRows: 10, art: true, status: true, live: true, density: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
+  set: STREAM ? streamSettings() : { see: 100, box: null, rows: 8, boardRows: 10, boardZoom: 1, art: true, status: true, live: true, density: true, last: true, playing: "show", view: "now", ...stored(OV_KEY, {}) },
   open: false,
   holding: false,
   sent: { size: "", through: null, blur: null, open: false, grow: 0 },
@@ -556,7 +558,7 @@ function ovBoardRows() {
 // the leaderboard is as big as the window is wide, which grows down for the rows there are, up to
 // boardRows. while it loads the window stays as it is, so it only moves once
 function ovFitBoard(card, box) {
-  ovSetZoom(card, ovZoomIn(innerWidth / OV_WIDTH));
+  ovSetZoom(card, ovZoomIn((innerWidth / OV_WIDTH) * ov.set.boardZoom));
   const list = card.querySelector(".ov-board-body");
   if (!list) return false;
   const tall = (node) => (node ? ovUnzoomed(card, node.getBoundingClientRect().height) : 0);
@@ -574,7 +576,7 @@ function ovFitBoard(card, box) {
     if (ov.kept?.key === boardKey(board)) need = Math.max(ov.kept.height, detail && need);
     else if (all == null) need = Math.max(need, ov.sent.grow);
     // dragged down to the fewest rows, it stays in the box
-    else if (ov.set.boardRows <= fewest && !detail) need = 0;
+    else if (ov.set.boardRows <= fewest && ov.set.boardZoom <= 1 && !detail) need = 0;
     need = Math.min(ov.room, need);
     if (need > box + 1) ov.growH = need;
   }
@@ -815,6 +817,37 @@ if (OVERLAY && !STREAM) {
       windowAction(`overlay-size/${ov.sent.size}`);
     }, 300);
   });
+}
+
+// the leaderboard's rows bigger or smaller, 0 for as they were
+function ovZoomBoard(by) {
+  const [least, most] = OV_BOARD_ZOOM_RANGE;
+  const to = by ? Math.max(least, Math.min(most, Math.round((ov.set.boardZoom + by * 0.1) * 10) / 10)) : 1;
+  if (to === ov.set.boardZoom) return;
+  ov.kept = null;
+  ovSave((x) => (x.boardZoom = to));
+}
+
+if (OVERLAY && !STREAM) {
+  const onBoard = () => !!ov.card?.classList.contains("view-board");
+  addEventListener("keydown", (e) => {
+    const by = { "+": 1, "=": 1, "-": -1, "_": -1, 0: 0 }[e.key];
+    if (by === undefined || !(e.ctrlKey || e.metaKey) || e.altKey || !onBoard()) return;
+    e.preventDefault();
+    ovZoomBoard(by);
+  });
+  // the keys go to the game while it's in front, the wheel to what's under the pointer
+  let turned = 0;
+  addEventListener("wheel", (e) => {
+    if (!e.ctrlKey || !onBoard()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (Math.sign(e.deltaY) !== Math.sign(turned)) turned = 0;
+    turned += e.deltaY;
+    if (Math.abs(turned) < 50) return;
+    ovZoomBoard(turned < 0 ? 1 : -1);
+    turned = 0;
+  }, { capture: true, passive: false });
 }
 
 // fresh plays go back to the small row after a while, with nothing else changing
