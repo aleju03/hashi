@@ -851,19 +851,33 @@ pub fn attach(
 // each time nothing new turns up
 const LIVE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const LIVE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
-// a play's judgements can't be read until its types are found, and they load as the first one starts
+// the types a play's judgements are read by load as the first one starts
 const LIVE_RETRY_PLAYING: std::time::Duration = std::time::Duration::from_secs(2);
 
+// what's missing can't be compared by name: a section stops at its first missing type, and names
+// the next one once that's found
+fn adds(old: &OffsetTable, old_missing: &[String], new: &OffsetTable, new_missing: &[String]) -> bool {
+    let parts = |t: &OffsetTable| {
+        [t.types.values().map(|fields| fields.len()).sum(), usize::from(t.score.is_some()), usize::from(t.results.is_some()), usize::from(t.mods.is_some())]
+    };
+    let (had, has) = (parts(old), parts(new));
+    had.iter().zip(&has).all(|(had, has)| has >= had) && (has != had || new_missing.len() < old_missing.len())
+}
+
 #[cfg(any(windows, target_os = "linux"))]
-fn fill_live(attach: &mut Attach, source: &dyn Source) {
+fn fill_live(attach: &mut Attach, target: &crate::osu::win::Target) {
+    let source: &dyn Source = target;
     if attach.live_missing.is_empty() || attach.live_checked.is_some_and(|at| at.elapsed() < attach.live_wait) {
         return;
     }
     attach.live_checked = Some(std::time::Instant::now());
     let Some(template) = live_template() else { return };
+    // attached while lazer was starting, it hadn't loaded the rulesets yet
+    if let Ok(modules) = crate::osu::win::module_list(target.pid) {
+        attach.modules = modules;
+    }
     let Ok(live) = super::layout::live_table(source, &attach.modules, attach.game_base, template, &attach.target) else { return };
-    let better = live.missing.len() < attach.live_missing.len() && live.missing.iter().all(|m| attach.live_missing.contains(m));
-    if !better || table_probe(source, &live.table, attach.game_base).is_err() {
+    if !adds(&attach.table, &attach.live_missing, &live.table, &live.missing) || table_probe(source, &live.table, attach.game_base).is_err() {
         let waiting = attach.playing && attach.table.score().is_none();
         attach.live_wait = (attach.live_wait * 2).min(if waiting { LIVE_RETRY_PLAYING } else { LIVE_RETRY_MAX });
         return;
@@ -887,7 +901,7 @@ pub fn read_tick(
     target: &crate::osu::win::Target,
 ) -> Result<LazerFrame, Reason> {
     let source: &dyn Source = target;
-    fill_live(attach, source);
+    fill_live(attach, target);
     if attach.modules.is_empty() {
         attach.modules = crate::osu::win::module_list(target.pid).unwrap_or_default();
         eprintln!(
@@ -1308,6 +1322,25 @@ pub fn read_tick(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_with_more_replaces_the_one_before() {
+        let full = super::live_template().unwrap().clone();
+        let mut early = full.clone();
+        early.score = None;
+        early.results = None;
+        let mut playing = early.clone();
+        playing.score = full.score.clone();
+        assert!(playing.score.is_some() && full.results.is_some());
+        let missing = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let first = missing(&["type HitEvent", "section score"]);
+        // the score's there, with a type named that wasn't before
+        assert!(super::adds(&early, &first, &playing, &missing(&["type ResultsScreen", "section results"])));
+        assert!(super::adds(&early, &first, &full, &[]));
+        assert!(super::adds(&early, &first, &early, &missing(&["section score"])));
+        assert!(!super::adds(&early, &first, &early, &first));
+        assert!(!super::adds(&playing, &first, &early, &[]));
+    }
 
     #[test]
     fn result_screen_reuses_the_play_frame_mods() {
