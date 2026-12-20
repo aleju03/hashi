@@ -963,6 +963,18 @@
   pointer-events: none;
 }
 
+/* over a result, in the gap the result leaves under the map */
+.ov-density.between {
+  position: relative;
+  inset: auto;
+  flex-shrink: 0;
+  margin: -6px -12px 0;
+}
+
+.ov-density.between + .ov-result {
+  margin-top: 0;
+}
+
 .ov-density svg {
   position: absolute;
   inset: 0;

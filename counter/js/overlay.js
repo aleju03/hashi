@@ -295,11 +295,17 @@ function ovNow(map) {
   // the hands stay until the play's results close, the last play comes after
   const live = (playing || ovResults()) && ov.set.live && (ett ? snapshot.reader.etterna.live : snapshot.reader.live);
   const empty = ett ? "Pick a chart in Etterna to see it here." : snapshot.reader.osu ? "Select a mania map in osu! to see it here." : "Open osu! to see your map here.";
+  const opened = last && !playing && !STREAM && ov.lastOpen === last.id;
+  const result = !live && ov.set.last && (fresh || opened);
+  const head = map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty);
+  // under a whole result it'd read as that play's, so it stays with the map it's of
+  const density = map && ovDensity();
+  if (density) density.classList.toggle("between", !!result);
   return [
-    map ? ovMap(map) : !STREAM && el("p", { class: "ov-empty" }, empty),
-    live ? ovLive(live) : !ov.set.last ? null : fresh ? ovResult(last, map)
-      : last && !playing && (!STREAM && ov.lastOpen === last.id ? ovResult(last, map, true) : ovLast(last)),
-    map && ovDensity(),
+    head,
+    result && density,
+    live ? ovLive(live) : result ? ovResult(last, map, !fresh) : ov.set.last && last && !playing && ovLast(last),
+    !result && density,
   ];
 }
 
