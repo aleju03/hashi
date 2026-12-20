@@ -227,7 +227,9 @@ fn overlay(app: &AppHandle, on: bool) {
             #[cfg(windows)]
             Ok(w) => {
                 trim_context_menu(&w);
-                front::follow(app.clone());
+                if let Ok(card) = w.hwnd() {
+                    front::follow(app.clone(), card.0 as isize);
+                }
             }
             #[cfg(not(windows))]
             Ok(_) => {}
@@ -514,72 +516,87 @@ mod hypr {
     }
 }
 
-// the card is above the game, not above what's opened over it: it goes behind the window that takes
-// the game's place in front, and back on top with the game. behind, not hidden, for a second screen
+// the card is above the game, not above what's opened over it: it goes behind a window in front that
+// covers it, and back on top with the game. behind, not hidden, for a second screen
 #[cfg(windows)]
 mod front {
     use super::*;
-    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowThreadProcessId, SetWindowPos, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, WS_EX_TOPMOST,
+        GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, PostMessageW, SetTimer, SetWindowPos,
+        EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, HWND_TOPMOST, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINEVENT_OUTOFCONTEXT, WM_APP,
+        WS_EX_TOPMOST,
     };
 
-    const CHECK_EVERY: Duration = Duration::from_millis(150);
+    // for a window moved over the card, which nothing tells of. one coming to the front does
+    const CHECK_EVERY_MS: u32 = 150;
     // an overlay closed and opened again leaves the thread of the one before
     static LATEST: AtomicU64 = AtomicU64::new(0);
 
-    #[derive(Clone, Copy, PartialEq)]
-    enum Card {
-        OnTop,
-        // off the top, with the desktop or the taskbar in front and no window yet to go behind
-        Loose,
-        Behind,
-    }
-
-    pub fn follow(app: AppHandle) {
+    pub fn follow(app: AppHandle, card: isize) {
         let run = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
-            let mut card = Card::OnTop;
+            // SAFETY: both are this thread's own, and the hook is taken off before it ends
+            let hook = unsafe {
+                SetTimer(std::ptr::null_mut(), 0, CHECK_EVERY_MS, None);
+                SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(came_to_front), 0, 0, WINEVENT_OUTOFCONTEXT)
+            };
+            let mut on_top = true;
             // until the game's been in front the card stays up, or it'd open behind a browser
             let mut game_seen = false;
             let mut last = 0;
-            loop {
-                std::thread::sleep(CHECK_EVERY);
+            let mut game = false;
+            // SAFETY: MSG is plain data, filled in by the call
+            while unsafe { GetMessageW(&mut std::mem::zeroed::<MSG>(), std::ptr::null_mut(), 0, 0) } > 0 {
                 if LATEST.load(Ordering::SeqCst) != run || app.get_webview_window(OVERLAY).is_none() {
-                    return;
+                    break;
                 }
                 let Some((window, pid)) = in_front() else { continue };
-                if window == last || pid == std::process::id() {
+                if pid == std::process::id() {
                     continue;
                 }
-                let Some(program) = crate::player::hush::program(pid) else { continue };
-                last = window;
-                let game = crate::player::hush::is_osu(&program) || program.eq_ignore_ascii_case("etterna.exe");
-                game_seen |= game;
-                let next = match card {
-                    _ if game => Card::OnTop,
-                    _ if !game_seen => continue,
-                    Card::Behind => continue,
-                    _ if can_go_behind(window) => Card::Behind,
-                    _ => Card::Loose,
+                if window != last {
+                    let Some(program) = crate::player::hush::program(pid) else { continue };
+                    last = window;
+                    game = crate::player::hush::is_osu(&program) || program.eq_ignore_ascii_case("etterna.exe");
+                    game_seen |= game;
+                }
+                let covered = !game && game_seen && can_go_behind(window) && covers(window, card);
+                let up = match on_top {
+                    true if covered => false,
+                    false if game => true,
+                    _ => continue,
                 };
-                if next == card {
-                    continue;
+                on_top = up;
+                if up {
+                    // at once, the game has just come up over it
+                    // SAFETY: a window closed meanwhile makes it fail, nothing else
+                    unsafe { SetWindowPos(card as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
                 }
-                card = next;
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     let Some(w) = handle.get_webview_window(OVERLAY) else { return };
-                    let _ = w.set_always_on_top(next == Card::OnTop);
+                    // away from the game it's a window like any other: a click brings it up, and a
+                    // click on what it covers puts it back behind
+                    let _ = w.set_focusable(!up);
+                    let _ = w.set_always_on_top(up);
                     // only off the top, it'd still be above every ordinary window
-                    if let (Card::Behind, Ok(ours)) = (next, w.hwnd()) {
-                        // SAFETY: a window closed meanwhile makes it fail, nothing else
-                        unsafe { SetWindowPos(ours.0 as HWND, window as HWND, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                    if !up {
+                        // SAFETY: as above
+                        unsafe { SetWindowPos(card as HWND, window as HWND, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
                     }
                 });
             }
+            // SAFETY: this thread's own hook
+            unsafe { UnhookWinEvent(hook) };
         });
+    }
+
+    // called inside GetMessageW, which only returns for a message
+    unsafe extern "system" fn came_to_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+        // SAFETY: with no window it goes to this thread
+        unsafe { PostMessageW(std::ptr::null_mut(), WM_APP, 0, 0) };
     }
 
     // as a number, a window handle can't go to another thread
@@ -600,6 +617,16 @@ mod front {
         let (len, style) = unsafe { (GetClassNameW(window as HWND, name.as_mut_ptr(), name.len() as i32), GetWindowLongW(window as HWND, GWL_EXSTYLE)) };
         let class = String::from_utf16_lossy(&name[..len.max(0) as usize]);
         !matches!(class.as_str(), "Progman" | "WorkerW") && style as u32 & WS_EX_TOPMOST == 0
+    }
+
+    fn covers(window: isize, card: isize) -> bool {
+        let at = |w: isize| {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: the rect outlives the call
+            (unsafe { GetWindowRect(w as HWND, &mut r) } != 0).then_some(r)
+        };
+        let (Some(a), Some(b)) = (at(window), at(card)) else { return false };
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
     }
 }
 
