@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.3.0",
+    "date": "2026-12-20",
+    "changes": [
+      { "kind": "new", "text": "New feature to send old local osu! scores saved on your pc" },
+      { "kind": "new", "text": "Redesigned Settings page" },
+      { "kind": "new", "text": "Every page now adapts to wide windows" },
+      { "kind": "new", "text": "Added a button to check for updates" }
+    ]
+  },
+  {
     "version": "1.2.8",
     "date": "2026-12-19",
     "changes": [
