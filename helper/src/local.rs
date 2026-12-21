@@ -20,10 +20,84 @@ const FILETIME_TICKS: i64 = 504_911_232_000_000_000;
 #[derive(Default)]
 pub(crate) struct Local {
     scanning: bool,
+    // "files", "maps", then "site"
+    doing: Option<&'static str>,
+    // (done, of) while asking the site
+    checked: (usize, usize),
     found: BTreeMap<String, usize>,
     plays: HashMap<String, Saved>,
     job: Option<Job>,
     jobs: u64,
+    known: Option<Known>,
+}
+
+// The replays the site already has for one account, so a search neither reads them nor asks about them
+// again. 8 bytes each, the start of a hash of the file's name: osu! names every replay for its play
+// alone. Dropped after a while, so a play gone from the site comes back
+struct Known {
+    account: String,
+    since: i64,
+    keys: HashSet<u64>,
+    changed: bool,
+}
+
+const KNOWN_FOR_MS: i64 = 30 * 24 * 3600 * 1000;
+// marks the file of a copy, as lazer keeps the replays it took over from stable: skipped without being
+// counted, its play already counts once
+const COPY: u64 = 1 << 63;
+
+fn file_key(file: &Path) -> Option<u64> {
+    use sha2::Digest;
+    let name = file.file_name()?.to_string_lossy().to_lowercase();
+    Some(u64::from_le_bytes(sha2::Sha256::digest(name.as_bytes())[..8].try_into().ok()?) & !COPY)
+}
+
+fn account_key(a: &Binding) -> String {
+    replays::sha256_hex(format!("{}\n{}\n{}", a.issuer, a.environment, a.user_id).as_bytes())[..16].to_string()
+}
+
+fn known_file(b: &Bridge, account: &str) -> PathBuf {
+    b.env.data_dir.join(format!("local-known-{account}.bin"))
+}
+
+// the account's list, read in if it isn't already
+async fn load_known(b: &Arc<Bridge>, account: &Binding) {
+    let account = account_key(account);
+    if b.st().local.known.as_ref().is_some_and(|k| k.account == account) {
+        return;
+    }
+    let bytes = tokio::fs::read(known_file(b, &account)).await.unwrap_or_default();
+    let since = bytes.get(..8).and_then(|s| s.try_into().ok()).map(i64::from_le_bytes).filter(|at| now_ms() - at < KNOWN_FOR_MS);
+    let keys = match since {
+        Some(_) => bytes[8..].as_chunks::<8>().0.iter().map(|k| u64::from_le_bytes(*k)).collect(),
+        None => HashSet::new(),
+    };
+    b.st().local.known = Some(Known { account, since: since.unwrap_or_else(now_ms), keys, changed: false });
+}
+
+fn add_known(local: &mut Local, account: &Binding, p: &Saved) {
+    let account = account_key(account);
+    let Some(k) = local.known.as_mut().filter(|k| k.account == account) else { return };
+    for key in p.key.into_iter().chain(p.copies.iter().map(|c| c | COPY)) {
+        k.changed |= k.keys.insert(key);
+    }
+}
+
+async fn save_known(b: &Arc<Bridge>) {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let (file, bytes) = {
+        let mut s = b.st();
+        let Some(k) = s.local.known.as_mut().filter(|k| k.changed) else { return };
+        k.changed = false;
+        let mut keys: Vec<u64> = k.keys.iter().copied().collect();
+        keys.sort_unstable();
+        let bytes: Vec<u8> = k.since.to_le_bytes().into_iter().chain(keys.into_iter().flat_map(u64::to_le_bytes)).collect();
+        (known_file(b, &k.account), bytes)
+    };
+    if let Err(e) = crate::write_file(&file, &bytes).await {
+        log!("local plays: couldn't keep which ones the site has: {e}");
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +147,7 @@ impl Local {
 
 pub(crate) struct Limits {
     check_items: usize,
+    check_every_ms: u64,
     in_flight: usize,
     every_ms: i64,
     // how many results to ask for at once and how often, where the site answers that
@@ -85,6 +160,7 @@ pub(crate) fn limits(caps: Option<&Value>) -> Option<Limits> {
     let n = |k: &str, usual: u64| l.get(k).and_then(Value::as_u64).filter(|n| *n > 0).unwrap_or(usual);
     Some(Limits {
         check_items: n("check_max_items", 200).min(1000) as usize,
+        check_every_ms: 60_000 / n("checks_per_minute", 30).min(600),
         in_flight: n("max_in_flight", 32) as usize,
         every_ms: 60_000 / n("reservations_per_minute", 12).min(600) as i64,
         status: l.get("status_max_items").and_then(Value::as_u64).filter(|n| *n > 0).map(|max| (max.min(1000) as usize, n("status_poll_seconds", 30).clamp(1, 600) as i64 * 1000)),
@@ -109,6 +185,18 @@ pub(crate) struct Saved {
     rate: Option<f64>,
     accuracy: Option<f64>,
     online_id: Option<i64>,
+    // the map's id on osu!, none for one never submitted
+    #[serde(default)]
+    map_id: Option<i64>,
+    // of its file, see Known. None for a play without one
+    #[serde(default)]
+    key: Option<u64>,
+    // the files of the same replay that weren't kept, see COPY
+    #[serde(default)]
+    copies: Vec<u64>,
+    // lazer only, stable's is read from the .osu when asked for
+    #[serde(skip)]
+    cover: Option<PathBuf>,
     #[serde(skip)]
     missing: Option<&'static str>,
     // what the site had against it, once refused
@@ -122,7 +210,16 @@ impl Saved {
             "id": self.id, "client": self.client, "name": self.name, "at": self.at,
             "title": self.title, "artist": self.artist, "version": self.version, "keys": self.keys,
             "mods": self.mods, "rate": self.rate, "accuracy": self.accuracy, "missing": self.missing, "refused": self.refused,
+            "cover": self.cover.is_some() || self.chart.is_some(), "map_id": self.map_id,
         })
+    }
+}
+
+pub(crate) async fn cover(b: &Arc<Bridge>, id: &str) -> Option<PathBuf> {
+    let (chart, cover) = b.st().local.plays.get(id).map(|p| (p.chart.clone(), p.cover.clone()))?;
+    match cover {
+        Some(file) => Some(file).filter(|f| f.is_file()),
+        None => replays::chart_cover(b, &chart?).await,
     }
 }
 
@@ -203,35 +300,103 @@ fn without_replay(db: &[u8], replays: &HashSet<String>) -> Option<Vec<Saved>> {
     Some(out)
 }
 
-fn read_stable(dir: &Path, each: &mut dyn FnMut(Saved)) {
-    let mut names = HashSet::new();
+// (replay, lazer's chart, lazer's background)
+type ReplayFile = (PathBuf, Option<PathBuf>, Option<PathBuf>);
+
+fn stable_replays(dir: &Path) -> (Vec<ReplayFile>, HashSet<String>) {
+    let (mut files, mut names) = (vec![], HashSet::new());
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = e.file_name().to_string_lossy().to_lowercase();
         let Some(stem) = file.strip_suffix(".osr") else { continue };
         names.insert(stem.to_string());
-        if let Some(play) = read_replay(&e.path()) {
-            each(play);
-        }
+        files.push((e.path(), None, None));
     }
-    let db = dir.ancestors().nth(2).map(|game| game.join("scores.db")).and_then(|f| crate::read_capped_sync(&f, 512 << 20).ok());
-    match db.map(|db| without_replay(&db, &names)) {
-        Some(Some(plays)) => plays.into_iter().for_each(each),
-        Some(None) => log!("local plays: couldn't read scores.db, the plays without a replay aren't listed"),
-        None => {}
-    }
+    (files, names)
 }
 
-fn read_lazer(files: &Path, each: &mut dyn FnMut(Saved)) -> Result<(), String> {
+fn stable_without_replay(dir: &Path, names: &HashSet<String>) -> Vec<Saved> {
+    let Some(db) = dir.ancestors().nth(2).map(|game| game.join("scores.db")).and_then(|f| crate::read_capped_sync(&f, 512 << 20).ok()) else {
+        return vec![];
+    };
+    without_replay(&db, names).unwrap_or_else(|| {
+        log!("local plays: couldn't read scores.db, the plays without a replay aren't listed");
+        vec![]
+    })
+}
+
+fn lazer_replays(files: &Path) -> Result<Vec<ReplayFile>, String> {
     let db = files.parent().ok_or("no lazer folder")?.join("client.realm");
     let realm = std::fs::read(&db).ok().and_then(crate::realm::Realm::open);
     let scores = realm.as_ref().and_then(crate::realm::scores).ok_or("couldn't read lazer's scores")?;
-    let path = |hash: &str| Some(files.join(hash.get(..1)?).join(hash.get(..2)?).join(hash));
-    for (replay, chart) in scores {
-        let Some(mut play) = path(&replay).and_then(|f| read_replay(&f)) else { continue };
-        play.chart = path(&chart).filter(|f| f.is_file());
-        each(play);
+    let backgrounds = realm.as_ref().and_then(crate::realm::backgrounds).unwrap_or_default();
+    let path = |hash: &str| {
+        let hash = Some(hash).filter(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()))?;
+        Some(files.join(&hash[..1]).join(hash.get(..2)?).join(hash))
+    };
+    Ok(scores.into_iter().filter_map(|(replay, chart)| Some((path(&replay)?, path(&chart), backgrounds.get(&chart).and_then(|h| path(h))))).collect())
+}
+
+// disk-bound
+const READERS: usize = 4;
+
+// the first `stable` files are stable's. Each play counts for the folder it's in, as a search that skips
+// the ones the site has can only tell that much; one lazer took over from stable counts as stable's
+fn read_replays(b: &Arc<Bridge>, files: &[ReplayFile], stable: usize) -> Vec<Saved> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    let next = AtomicUsize::new(0);
+    // id → found in stable's folder
+    let seen: Mutex<HashMap<String, bool>> = Mutex::default();
+    let read_some = || {
+        let mut mine = vec![];
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some((file, chart, cover)) = files.get(at) else { break };
+            let Some(mut play) = read_replay(file) else { continue };
+            play.chart = chart.as_ref().filter(|f| f.is_file()).cloned();
+            play.cover.clone_from(cover);
+            play.key = file_key(file);
+            let in_stable = at < stable;
+            // None: not counted again. Some(true): counted before as lazer's
+            let counted = {
+                let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                let counted = match seen.get(&play.id) {
+                    None => Some(false),
+                    Some(false) if in_stable => Some(true),
+                    Some(_) => None,
+                };
+                if counted.is_some() {
+                    seen.insert(play.id.clone(), in_stable);
+                }
+                counted
+            };
+            if let Some(was_lazer) = counted {
+                let mut s = b.st();
+                if let Some(n) = s.local.found.get_mut("lazer").filter(|_| was_lazer) {
+                    *n = n.saturating_sub(1);
+                }
+                *s.local.found.entry(if in_stable { "stable" } else { "lazer" }.into()).or_default() += 1;
+            }
+            mine.push((at, play));
+        }
+        mine
+    };
+    let mut read: Vec<(usize, Saved)> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(read_some)).collect();
+        readers.into_iter().flat_map(|r| r.join().unwrap_or_default()).collect()
+    });
+    read.sort_unstable_by_key(|(at, _)| *at);
+    let (mut kept, mut by_id): (Vec<Saved>, HashMap<String, usize>) = (vec![], HashMap::new());
+    for (_, p) in read {
+        match by_id.get(&p.id) {
+            Some(&at) => kept[at].copies.extend(p.key),
+            None => {
+                by_id.insert(p.id.clone(), kept.len());
+                kept.push(p);
+            }
+        }
     }
-    Ok(())
+    kept
 }
 
 struct Chart {
@@ -240,6 +405,7 @@ struct Chart {
     title: String,
     version: String,
     keys: usize,
+    id: Option<i64>,
 }
 
 // stable's own list of its maps has their md5s, so none of the files in Songs have to be read. None
@@ -278,8 +444,9 @@ fn listed_charts(db: &[u8], songs: &Path, wanted: &HashSet<String>) -> Option<Ha
         r.take(12).ok()?;
         let points = usize::try_from(r.i32().ok()?).ok()?;
         r.take(points.checked_mul(17)?).ok()?;
-        // ids, grades, offset, stack leniency
-        r.take(12 + 4 + 2 + 4).ok()?;
+        let id = i64::from(r.i32().ok()?);
+        // set and thread ids, grades, offset, stack leniency
+        r.take(8 + 4 + 2 + 4).ok()?;
         let mode = r.u8().ok()?;
         r.raw_string().ok()?;
         r.raw_string().ok()?;
@@ -292,7 +459,8 @@ fn listed_charts(db: &[u8], songs: &Path, wanted: &HashSet<String>) -> Option<Ha
         let path = songs.join(text(folder).replace('\\', "/")).join(text(file));
         if path.is_file() {
             let keys = crate::beatmap::key_count(f64::from(cs));
-            out.insert(md5.to_string(), (path, Chart { mania: mode == 3, artist: text(artist), title: text(title), version: text(version), keys }));
+            let chart = Chart { mania: mode == 3, artist: text(artist), title: text(title), version: text(version), keys, id: Some(id).filter(|id| *id > 0) };
+            out.insert(md5.to_string(), (path, chart));
         }
     }
     Some(out)
@@ -308,6 +476,7 @@ fn read_chart(file: &Path, md5: &str) -> Option<Chart> {
         title: field("Title"),
         version: field("Version"),
         keys: crate::beatmap::key_count(crate::beatmap::parse_float(&field("CircleSize"))),
+        id: field("BeatmapID").parse().ok().filter(|id| *id > 0),
     })
 }
 
@@ -323,7 +492,7 @@ fn add_charts(plays: &mut [Saved], listed: HashMap<String, (PathBuf, Chart)>, so
             continue;
         };
         play.chart = Some(file.clone());
-        (play.artist, play.title, play.version, play.keys) = (c.artist.clone(), c.title.clone(), c.version.clone(), Some(c.keys));
+        (play.artist, play.title, play.version, play.keys, play.map_id) = (c.artist.clone(), c.title.clone(), c.version.clone(), Some(c.keys), c.id);
         // the site refuses converts
         if !c.mania {
             play.missing = Some("convert");
@@ -336,7 +505,8 @@ struct Scanning<'a>(&'a Arc<Bridge>);
 
 impl Drop for Scanning<'_> {
     fn drop(&mut self) {
-        self.0.st().local.scanning = false;
+        let mut s = self.0.st();
+        (s.local.scanning, s.local.doing, s.local.checked) = (false, None, (0, 0));
     }
 }
 
@@ -349,18 +519,53 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
             }
             if !s.local.scanning {
                 s.local.scanning = true;
+                s.local.doing = Some("files");
                 s.local.found.clear();
                 break Scanning(b);
             }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let mut plays = find(b).await?;
+    let account = binding(&b.st()).ok_or("not connected")?;
+    load_known(b, &account).await;
+    let (mut plays, known) = find(b).await?;
     ask_site(b, &mut plays).await?;
+    {
+        let mut s = b.st();
+        for p in plays.iter().filter(|p| matches!(p.missing, Some("tracked" | "deleted"))) {
+            add_known(&mut s.local, &account, p);
+        }
+    }
+    save_known(b).await;
     let list: Vec<Value> = plays.iter().map(Saved::public).collect();
     let mut s = b.st();
     s.local.plays = plays.into_iter().map(|p| (p.id.clone(), p)).collect();
-    Ok(json!({ "plays": list, "found": s.local.found }))
+    Ok(json!({ "plays": list, "found": s.local.found, "known": known }))
+}
+
+async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let res = match api(b, "/local-imports/check", Req::json(reqwest::Method::POST, asked)).await {
+            Ok(res) => res,
+            Err(Fail::Other(m)) if tries < 4 => {
+                log!("local plays: {m}, asking again");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            Err(e) => return Err(e.message().to_string()),
+        };
+        if res.ok() {
+            return Ok(res.json());
+        }
+        if tries >= 4 || (res.status != 429 && res.status < 500) {
+            return Err(format!("the check answered {}", res.status));
+        }
+        let wait = res.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5).clamp(1, 60);
+        log!("local plays: the check answered {}, asking again in {wait}s", res.status);
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
 }
 
 // which ones the site has, or had until the player deleted them, and the maps it has that aren't here
@@ -369,6 +574,12 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
     let caps = auth::caps(b).await.map_err(said)?;
     let limits = limits(Some(&caps)).ok_or("the site doesn't take them")?;
     let mut open: Vec<&mut Saved> = plays.iter_mut().filter(|p| matches!(p.missing, None | Some("map"))).collect();
+    let started = std::time::Instant::now();
+    {
+        let mut s = b.st();
+        (s.local.doing, s.local.checked) = (Some("site"), (0, open.len()));
+    }
+    let mut next_at = tokio::time::Instant::now();
     for batch in open.chunks_mut(limits.check_items) {
         let asked: Vec<Value> = batch
             .iter()
@@ -381,28 +592,10 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
                 q
             })
             .collect();
-        let req = || Req::json(reqwest::Method::POST, &json!({ "plays": asked }));
-        let mut tries = 0;
-        let answer = loop {
-            tries += 1;
-            let res = match api(b, "/local-imports/check", req()).await {
-                Ok(res) => res,
-                Err(Fail::Other(m)) if tries < 4 => {
-                    log!("local plays: {m}, asking again");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-                Err(e) => return Err(said(e)),
-            };
-            if res.ok() {
-                break res.json();
-            }
-            if tries >= 4 || (res.status != 429 && res.status < 500) {
-                return Err(format!("the check answered {}", res.status));
-            }
-            let wait = res.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5);
-            tokio::time::sleep(Duration::from_secs(wait.clamp(1, 60))).await;
-        };
+        tokio::time::sleep_until(next_at).await;
+        next_at = tokio::time::Instant::now() + Duration::from_millis(limits.check_every_ms);
+        let answer = check(b, &json!({ "plays": asked })).await?;
+        b.st().local.checked.0 += batch.len();
         for a in answer.get("plays").and_then(Value::as_array).into_iter().flatten() {
             let at = a.get("id").and_then(Value::as_str).and_then(|i| i.parse::<usize>().ok());
             let Some(p) = at.and_then(|i| batch.get_mut(i)) else { continue };
@@ -418,33 +611,56 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
             }
         }
     }
+    log!("local plays: {} checked with the site in {:.1}s", open.len(), started.elapsed().as_secs_f64());
     Ok(())
 }
 
-async fn find(b: &Arc<Bridge>) -> Result<Vec<Saved>, String> {
+// the plays, and how many the site already has that weren't read again
+async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
     let (replay_dir, lazer_files) = (b.replay_dir(), b.st().reader.lazer_files_dir.clone());
     let (db, songs) = (replay_dir.ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
+    let known: HashSet<u64> = b.st().local.known.as_ref().map(|k| k.keys.clone()).unwrap_or_default();
     let started = std::time::Instant::now();
     let b2 = b.clone();
-    let mut plays = tokio::task::spawn_blocking(move || {
-        let mut plays: Vec<Saved> = vec![];
-        let mut seen = HashSet::new();
-        // lazer keeps the replays it took over from stable as they were
-        let mut each = |p: Saved| {
-            if seen.insert(p.id.clone()) {
-                *b2.st().local.found.entry(p.client.clone()).or_default() += 1;
-                plays.push(p);
-            }
-        };
+    let (mut plays, skipped) = tokio::task::spawn_blocking(move || {
+        let (mut files, mut names) = (vec![], HashSet::new());
         if replay_dir.is_dir() {
             b2.st().local.found.insert("stable".into(), 0);
-            read_stable(&replay_dir, &mut each);
+            (files, names) = stable_replays(&replay_dir);
         }
+        let stable = files.len();
         if lazer_files.is_dir() {
             b2.st().local.found.entry("lazer".into()).or_default();
-            read_lazer(&lazer_files, &mut each)?;
+            files.extend(lazer_replays(&lazer_files)?);
         }
-        Ok::<_, String>(plays)
+        // [stable's, lazer's]
+        let mut skipped = [0; 2];
+        let (mut at, mut stable_left) = (0, 0);
+        files.retain(|(file, _, _)| {
+            let lazer = usize::from(at >= stable);
+            at += 1;
+            let Some(k) = file_key(file) else { return true };
+            let copy = known.contains(&(k | COPY));
+            let has = copy || known.contains(&k);
+            skipped[lazer] += usize::from(has && !copy);
+            stable_left += usize::from(!has && lazer == 0);
+            !has
+        });
+        {
+            let mut s = b2.st();
+            for (client, n) in ["stable", "lazer"].into_iter().zip(skipped).filter(|(_, n)| *n > 0) {
+                *s.local.found.entry(client.into()).or_default() += n;
+            }
+        }
+        let mut plays = read_replays(&b2, &files, stable_left);
+        if replay_dir.is_dir() {
+            let mut ids: HashSet<String> = plays.iter().map(|p| p.id.clone()).collect();
+            let more: Vec<Saved> = stable_without_replay(&replay_dir, &names).into_iter().filter(|p| ids.insert(p.id.clone())).collect();
+            *b2.st().local.found.entry("stable".into()).or_default() += more.len();
+            plays.extend(more);
+        }
+        b2.st().local.doing = Some("maps");
+        Ok::<_, String>((plays, skipped[0] + skipped[1]))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -461,20 +677,27 @@ async fn find(b: &Arc<Bridge>) -> Result<Vec<Saved>, String> {
     .map_err(|e| e.to_string())?;
     // osu! writes its list when it closes, the maps added since are only in Songs
     let songs = replays::find_charts(b, wanted, since).await;
+    let b3 = b.clone();
     let plays = tokio::task::spawn_blocking(move || {
         add_charts(&mut plays, listed, &songs);
+        // practice maps and cuts keep their plays here, as when they're played
+        let made = crate::practice::made_here(&b3);
+        for p in plays.iter_mut().filter(|p| made.contains(&p.md5) || crate::practice::marked(&p.version)) {
+            p.missing = Some("practice");
+        }
         plays
     })
     .await
     .map_err(|e| e.to_string())?;
     log!(
-        "local plays: {} found in {:.1}s, {} without their map, {} without a replay",
-        plays.len(),
+        "local plays: {} found in {:.1}s, {} the site has skipped, {} without their map, {} without a replay",
+        plays.len() + skipped,
         started.elapsed().as_secs_f64(),
+        skipped,
         plays.iter().filter(|p| p.missing == Some("map")).count(),
         plays.iter().filter(|p| p.missing == Some("replay")).count()
     );
-    Ok(plays)
+    Ok((plays, skipped))
 }
 
 pub(crate) fn status(b: &Arc<Bridge>, since: usize, plays: bool) -> Value {
@@ -491,7 +714,8 @@ pub(crate) fn status(b: &Arc<Bridge>, since: usize, plays: bool) -> Value {
             "plays": plays.then(|| j.plays.iter().map(Saved::public).collect::<Vec<_>>()),
         })
     });
-    json!({ "scanning": s.local.scanning, "found": s.local.found, "job": job })
+    let checked = (s.local.doing == Some("site")).then_some([s.local.checked.0, s.local.checked.1]);
+    json!({ "scanning": s.local.scanning, "doing": s.local.doing, "checked": checked, "found": s.local.found, "job": job })
 }
 
 const FILE: &str = "local-plays.json";
@@ -511,6 +735,7 @@ pub(crate) async fn save(b: &Arc<Bridge>) {
             let _ = tokio::fs::remove_file(&file).await;
         }
     }
+    save_known(b).await;
 }
 
 // only plays the last scan found and had nothing against
@@ -549,6 +774,7 @@ pub(crate) async fn resume(b: &Arc<Bridge>) {
         Err(e) => return log!("local plays: can't read what was being sent ({e})"),
     };
     log!("local plays: going on, {} of {} sent, {} with a result", job.sent.len() + job.held.len() + job.results.len(), job.plays.len(), job.results.len());
+    load_known(b, &job.account).await;
     start(b, &mut b.st().local, job);
 }
 
@@ -835,10 +1061,14 @@ fn finish(b: &Arc<Bridge>, number: u64, p: &Saved, (result, message): End) {
     if result == "sent" {
         s.boards.forget(&p.md5);
     }
-    if let Some(j) = s.local.job.as_mut().filter(|j| j.number == number) {
-        j.sent.retain(|(id, _)| *id != p.id);
-        j.held.retain(|(id, _)| *id != p.id);
-        j.results.push((p.id.clone(), result.into(), message));
+    let Some(j) = s.local.job.as_mut().filter(|j| j.number == number) else { return };
+    j.sent.retain(|(id, _)| *id != p.id);
+    j.held.retain(|(id, _)| *id != p.id);
+    j.results.push((p.id.clone(), result.into(), message));
+    // now on the site, counted or not
+    if matches!(result, "sent" | "already" | "review") {
+        let account = j.account.clone();
+        add_known(&mut s.local, &account, p);
     }
 }
 
@@ -1017,7 +1247,7 @@ mod tests {
         text(&mut db, "me");
         db.extend(3i32.to_le_bytes());
         // the last one's file is gone
-        for (md5, mode, file) in [("aa", 0u8, "b.osu"), ("bb", 3, "b.osu"), ("cc", 3, "c.osu")] {
+        for (md5, mode, file, id) in [("aa", 0u8, "b.osu", 0i32), ("bb", 3, "b.osu", 123), ("cc", 3, "c.osu", 0)] {
             for s in ["A", "", "B", "", "C", "Hard", "a.mp3", md5, file] {
                 text(&mut db, s);
             }
@@ -1029,7 +1259,9 @@ mod tests {
             db.extend([1, 0, 0, 0, 8, 0, 0, 0, 0, 0x0d, 0, 0, 0, 0, 0, 0, 0, 0]);
             db.extend([0; 8 + 12]);
             db.extend(2i32.to_le_bytes());
-            db.extend([0; 2 * 17 + 12 + 4 + 2 + 4]);
+            db.extend([0; 2 * 17]);
+            db.extend(id.to_le_bytes());
+            db.extend([0; 8 + 4 + 2 + 4]);
             db.push(mode);
             text(&mut db, "");
             text(&mut db, "tags");
@@ -1043,7 +1275,8 @@ mod tests {
         assert!(!found["aa"].1.mania);
         let (file, c) = &found["bb"];
         assert!(file.is_file() && c.mania);
-        assert_eq!((c.artist.as_str(), c.title.as_str(), c.version.as_str(), c.keys), ("A", "B", "Hard", 7));
+        assert_eq!((c.artist.as_str(), c.title.as_str(), c.version.as_str(), c.keys, c.id), ("A", "B", "Hard", 7, Some(123)));
+        assert_eq!(found["aa"].1.id, None, "0 is a map never submitted");
         assert!(listed_charts(&db[..db.len() - 5], &root, &wanted).is_none());
         std::fs::remove_dir_all(root).ok();
     }
@@ -1155,7 +1388,7 @@ mod tests {
         let fates = ["new", "tracked", "deleted", "rejected", "duplicate_play", "replay_on_another_account", "replay_no_frames", "held"];
         let mut charts = vec![];
         for (i, fate) in fates.into_iter().enumerate() {
-            let osu = format!("osu file format v14\n[General]\nMode: 3\n[Metadata]\nTitle:{fate}\nArtist:A\nVersion:v\n[Difficulty]\nCircleSize:7\n");
+            let osu = format!("osu file format v14\n[General]\nMode: 3\n[Metadata]\nTitle:{fate}\nArtist:A\nVersion:v\nBeatmapID:{}\n[Difficulty]\nCircleSize:7\n", i + 1);
             let md5 = replays::md5_hex(osu.as_bytes());
             // the site has this one's map, the computer doesn't
             if fate != "held" {
@@ -1166,10 +1399,23 @@ mod tests {
             osr.extend(4i32.to_le_bytes());
             osr.extend([1, 2, 3, 4]);
             osr.extend(77i64.to_le_bytes());
+            // the same replay twice, as lazer keeps the ones it took over from stable: one play
+            if fate == "tracked" {
+                std::fs::write(replays_dir.join("copy.osr"), &osr).unwrap();
+            }
             std::fs::write(replays_dir.join(file_name(&md5, at)), osr).unwrap();
             site.lock().unwrap().fate.insert(md5.clone(), fate);
             charts.push((md5, at));
         }
+        // a practice map: the site has no fate for it, so being asked about it fails the scan
+        let drill = "osu file format v14\n[General]\nMode: 3\n[Metadata]\nTitle:drill\nArtist:A\nVersion:Hashi practice, column 1 jacks\n[Difficulty]\nCircleSize:4\n";
+        let drill_md5 = replays::md5_hex(drill.as_bytes());
+        std::fs::write(set.join("drill.osu"), drill).unwrap();
+        let mut osr = header(&drill_md5, "someone", AT - 1000);
+        osr.extend(4i32.to_le_bytes());
+        osr.extend([1, 2, 3, 4]);
+        osr.extend(77i64.to_le_bytes());
+        std::fs::write(replays_dir.join(file_name(&drill_md5, AT - 1000)), osr).unwrap();
         // scores.db: the first play, and one of the same map whose replay is gone
         let mut db = 20_250_101i32.to_le_bytes().to_vec();
         db.extend(1i32.to_le_bytes());
@@ -1212,8 +1458,9 @@ mod tests {
         let found = scan(&b).await.unwrap();
         let found = found["plays"].as_array().unwrap();
         let missing = |title: &str| found.iter().find(|p| p["title"] == title && p["missing"] != "replay").map(|p| p["missing"].clone()).unwrap();
-        assert_eq!(found.len(), 9);
+        assert_eq!(found.len(), 10);
         assert_eq!(found.iter().filter(|p| p["missing"] == "replay").count(), 1);
+        assert_eq!(missing("drill"), "practice");
         assert_eq!(missing("new"), Value::Null);
         assert_eq!(missing("tracked"), "tracked");
         assert_eq!(missing("deleted"), "deleted");
@@ -1221,7 +1468,18 @@ mod tests {
         // its map is only on the site, so it has no title here
         assert_eq!(missing(""), Value::Null);
         let new = found.iter().find(|p| p["title"] == "new" && p["missing"].is_null()).unwrap();
-        assert_eq!((&new["keys"], &new["at"], &new["client"], &new["name"]), (&json!(7), &json!(AT), &json!("stable"), &json!("someone")));
+        assert_eq!((&new["keys"], &new["at"], &new["client"], &new["name"], &new["map_id"]), (&json!(7), &json!(AT), &json!("stable"), &json!("someone"), &json!(1)));
+
+        let first_found = b.st().local.found.clone();
+        assert_eq!(first_found["stable"], 10, "the copy is the same play");
+
+        // looked again: the two the site has aren't read or asked about, and still count once as found
+        let again = scan(&b).await.unwrap();
+        assert_eq!((&again["known"], &again["found"]["stable"]), (&json!(2), &json!(10)));
+        assert_eq!(again["plays"].as_array().unwrap().len(), 8);
+        assert!(again["plays"].as_array().unwrap().iter().all(|p| p["missing"] != "tracked" && p["missing"] != "deleted"));
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("local-known-")).unwrap();
+        assert_eq!(kept.metadata().unwrap().len(), 8 + 3 * 8, "the two, and the copy's file");
 
         let ids = || found.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert!(send(&b, ids()));
@@ -1299,17 +1557,29 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "reads this computer's own lazer"]
+    async fn lazer_backgrounds_here() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        let files = lazer_replays(&b.env.lazer_dir.join("files")).unwrap();
+        let found = files.iter().filter(|(_, _, cover)| cover.as_ref().is_some_and(|f| f.is_file())).count();
+        println!("{found} of {} lazer plays have their background", files.len());
+        assert!(found > 0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
     #[ignore = "reads this computer's own osu!"]
     async fn scan_here() {
         let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
         b.st().reader.lazer_files_dir = b.env.lazer_dir.join("files");
         for _ in 0..2 {
             let at = std::time::Instant::now();
-            let v = find(&b).await.unwrap();
+            let v = find(&b).await.unwrap().0;
             println!("{:?} {}", at.elapsed(), status(&b, 0, false));
             for client in ["stable", "lazer"] {
                 let of = v.iter().filter(|p| p.client == client);
-                println!("{client}: {} of {} with osu!'s id", of.clone().filter(|p| p.online_id.is_some()).count(), of.count());
+                let with = |has: fn(&&Saved) -> bool| of.clone().filter(has).count();
+                println!("{client}: {} of {} with osu!'s id, {} with their map's", with(|p| p.online_id.is_some()), of.clone().count(), with(|p| p.map_id.is_some()));
             }
             let v = json!({ "plays": v.iter().map(Saved::public).collect::<Vec<_>>() });
             let mut by: BTreeMap<String, usize> = BTreeMap::new();
@@ -1321,6 +1591,30 @@ mod tests {
                 println!("{p}");
             }
         }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    // as if the site had every play here: a search after reads none and counts each one once
+    #[tokio::test]
+    #[ignore = "reads this computer's own osu!"]
+    async fn all_known_here() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
+        b.st().reader.lazer_files_dir = b.env.lazer_dir.join("files");
+        let account = Binding { issuer: Value::Null, environment: Value::Null, user_id: Value::Null, installation_id: Value::Null };
+        let (first, _) = find(&b).await.unwrap();
+        let found = b.st().local.found.clone();
+        b.st().local.known = Some(Known { account: account_key(&account), since: now_ms(), keys: HashSet::new(), changed: false });
+        for p in &first {
+            add_known(&mut b.st().local, &account, p);
+        }
+        let copies: usize = first.iter().map(|p| p.copies.len()).sum();
+        // as scan starts
+        b.st().local.found.clear();
+        let at = std::time::Instant::now();
+        let (again, known) = find(&b).await.unwrap();
+        println!("first: {found:?}, {copies} copies. again in {:?}: {:?}, {known} known, {} read", at.elapsed(), b.st().local.found, again.len());
+        assert_eq!(b.st().local.found, found);
+        assert!(again.iter().all(|p| p.key.is_none()), "only plays without a replay file are left");
         std::fs::remove_dir_all(dir).ok();
     }
 }

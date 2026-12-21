@@ -785,13 +785,19 @@ pub(crate) async fn read_json_file(file: &Path) -> Option<Value> {
 }
 
 pub(crate) async fn write_json_file(file: &Path, data: &Value) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
+    write_file(file, text.as_bytes()).await
+}
+
+// written beside it and renamed over it, so it's never left half written
+pub(crate) async fn write_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         create_private_dir(dir).await?;
     }
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let tmp = file.with_extension(format!("json.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
-    let result = match write_private(&tmp, text.as_bytes()).await {
+    let ext = file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = file.with_extension(format!("{ext}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let result = match write_private(&tmp, bytes).await {
         Ok(()) => tokio::fs::rename(&tmp, file).await,
         Err(e) => Err(e),
     };

@@ -204,9 +204,15 @@
   color: var(--osu-f1);
 }
 
-.local-name .local-rows {
+/* min-width keeps long titles from pushing the dates out */
+.local-peek {
   flex-basis: 100%;
-  padding: 0 0 6px 42px;
+  min-width: 0;
+  padding: 0 0 8px 42px;
+}
+
+.local-peek .local-search {
+  margin-top: 0;
 }
 
 .local-tabs .seg {
@@ -278,6 +284,20 @@
 
 .local-row .facts {
   font-size: 12px;
+}
+
+.local-row .cover {
+  width: 56px;
+  height: 40px;
+  border-radius: 7px;
+}
+
+.local-row .cover::after {
+  border-radius: 8px;
+}
+
+.local-name .local-row .cover {
+  background: var(--osu-b3);
 }
 
 .local-row .reason {

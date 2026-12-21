@@ -90,7 +90,7 @@
   }
 }
 
-.play .cover {
+.play .cover, .local-row .cover {
   position: relative;
   flex-shrink: 0;
   width: 72px;
@@ -99,7 +99,7 @@
   background: var(--osu-b4);
 }
 
-.play .cover::before {
+.play .cover::before, .local-row .cover::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -109,11 +109,11 @@
   transition: opacity 0.4s;
 }
 
-.play .cover.loaded::before {
+.play .cover.loaded::before, .local-row .cover.loaded::before {
   opacity: 1;
 }
 
-.play .cover::after {
+.play .cover::after, .local-row .cover::after {
   content: "";
   position: absolute;
   inset: -1px;

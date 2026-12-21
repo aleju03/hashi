@@ -168,6 +168,8 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
                 let file = b.st().reader.etterna.as_ref().and_then(|e| e.pointer("/song/file")).and_then(Value::as_str).map(String::from);
                 let Some(file) = file else { return empty(404) };
                 tokio::task::spawn_blocking(move || crate::etterna::background(&crate::etterna::song_file(&crate::etterna::locate()?, &file)?)).await.ok().flatten()
+            } else if let Some(local) = id.strip_prefix("local:") {
+                crate::local::cover(b, local).await
             } else {
                 let item = b.st().queue.items.iter().find(|i| i.id == id).cloned();
                 let Some(item) = item else { return empty(404) };

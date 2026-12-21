@@ -16,9 +16,10 @@ const LOCAL_LEFT = {
   tracked: () => "Already tracked",
   deleted: () => "You deleted it from your profile",
   convert: () => "Not a mania map",
+  practice: () => "A practice map or a cut",
   refused: (p) => p.refused ?? "Mania Tracker refused it before",
 };
-const LOCAL_LEFT_GROUPS = { you: "By you", name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", refused: "Refused before" };
+const LOCAL_LEFT_GROUPS = { you: "By you", name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", practice: "Practice and cuts", refused: "Refused before" };
 const LOCAL_RESULTS = {
   taken: "Another player already has this play",
   review: "Saved, but hidden and not counted",
@@ -58,15 +59,16 @@ function closeLocal() {
 
 async function scanLocal() {
   const p = localPage;
-  p.step = "scan";
-  p.error = null;
+  Object.assign(p, { step: "scan", error: null, doing: null, checked: null, known: 0 });
+  // cover ids only last one scan
+  localCovers.clear();
   let looking = true;
   const watch = async () => {
     while (looking) {
       const now = await askLocal().catch(() => null);
       if (!looking) return;
       if (now?.scanning) {
-        p.found = now.found;
+        Object.assign(p, { found: now.found, doing: now.doing, checked: now.checked });
         if (localPage === p) render();
       }
       await new Promise((r) => setTimeout(r, 300));
@@ -78,6 +80,8 @@ async function scanLocal() {
     if (!res.ok) throw new Error();
     const out = await res.json();
     p.found = out.found ?? {};
+    // the ones the site already had last time, not looked at again
+    p.known = out.known ?? 0;
     p.plays = out.plays.map((x) => ({ ...x, title: x.title || "Unknown map" })).sort((a, b) => b.at - a.at);
     p.step = localNames(p).some((n) => !n.account) ? "names" : "review";
   } catch {
@@ -248,12 +252,35 @@ function boxDoodle() {
   return node;
 }
 
+// kept across redraws so loaded covers don't fade in again
+const localCovers = new Map();
+
+function localCover(play) {
+  let node = localCovers.get(play.id);
+  if (!node) {
+    node = el("div", { class: "cover" });
+    if (play.cover) {
+      const img = new Image();
+      img.onload = () => {
+        node.style.setProperty("--cover", `url("${img.src}")`);
+        node.classList.add("loaded");
+      };
+      img.src = `${BRIDGE}/cover/local:${play.id}`;
+    }
+    localCovers.set(play.id, node);
+  }
+  return node;
+}
+
 function localRow(play, note, cls = "", act = null) {
   const diff = diffName(play.keys, play.version);
   const mods = modList(play.mods);
   return el("li", { class: `local-row ${cls}` },
+    localCover(play),
     el("div", { class: "text" },
-      el("span", { class: "title", title: `${play.artist} - ${play.title}` }, play.title),
+      play.map_id
+        ? el("a", { class: "title", href: `https://osu.ppy.sh/b/${play.map_id}`, target: "_blank", rel: "noreferrer", title: `${play.artist} - ${play.title}\nOpen on osu!` }, play.title)
+        : el("span", { class: "title", title: `${play.artist} - ${play.title}` }, play.title),
       el("div", { class: "facts" },
         diff && el("span", {}, diff),
         mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: play.rate }))),
@@ -263,18 +290,30 @@ function localRow(play, note, cls = "", act = null) {
 }
 
 // kept across redraws, for the caret
-function localSearch(p) {
-  return (p.field ??= el("input", {
+function localSearch(p, key = "q") {
+  return (p[`${key}Field`] ??= el("input", {
     class: "board-search local-search", type: "search", spellcheck: "false", placeholder: "Search plays", "aria-label": "Search plays",
     oninput: (ev) => {
-      p.q = ev.target.value.trim().toLowerCase();
+      p[key] = ev.target.value.trim().toLowerCase();
       p.at = 0;
       render();
     },
   }));
 }
 
-const localFound = (p, play) => !p.q || `${play.artist} ${play.title} ${play.version}`.toLowerCase().includes(p.q);
+const localFound = (q, play) => !q || `${play.artist} ${play.title} ${play.version}`.toLowerCase().includes(q);
+
+function localPeek(p, key) {
+  Object.assign(p, { peek: key, peekQ: "", peekQField: null, at: 0 });
+  render();
+}
+
+function localPeekList(p, n) {
+  const rows = n.plays.filter((x) => localFound(p.peekQ, x));
+  return el("div", { class: "local-peek" },
+    n.plays.length > LOCAL_ROWS && localSearch(p, "peekQ"),
+    rows.length ? localList(rows, (x) => localRow(x)) : el("p", { class: "caption" }, "No plays match."));
+}
 
 function localLeave(p, play) {
   const out = p.out.has(play.id);
@@ -335,6 +374,17 @@ function localUnseen(p) {
   return `${unseen[0]} wasn't found. If you play it, open it and look again.`;
 }
 
+function localScanStep(p) {
+  if (p.doing === "maps") return el("p", { class: "caption" }, "Finding their maps…");
+  if (p.doing !== "site" || !p.checked) return null;
+  const [n, of] = p.checked;
+  return [
+    el("div", { class: "local-bar", role: "progressbar", "aria-label": "Plays checked", "aria-valuemin": 0, "aria-valuemax": of, "aria-valuenow": n },
+      el("i", { style: `width: ${of ? (100 * n) / of : 0}%` })),
+    el("p", { class: "local-left" }, el("span", {}, "Checking which ones Mania Tracker has"), el("b", {}, `${localCount(n)} of ${localCount(of)}`)),
+  ];
+}
+
 function localScan(p) {
   const games = LOCAL_GAMES.filter(([g]) => p.found[g] != null);
   const none = p.plays && !p.plays.length;
@@ -344,6 +394,7 @@ function localScan(p) {
     none && el("p", { class: "lead" }, nowhere ? localUnseen(p) : "osu! has no mania plays saved on this computer."),
     none && !nowhere && localUnseen(p) && el("p", { class: "caption" }, localUnseen(p)),
     !none && el("div", { class: "local-facts" }, games.map(([g, name]) => localFact(name, localPlays(p.found[g])))),
+    !p.error && !p.plays && localScanStep(p),
     (p.error || none) && el("button", { class: "key go local-again", onclick: () => { scanLocal(); render(); } }, "Look again"),
     boxDoodle(),
   ];
@@ -369,12 +420,9 @@ function localNameRow(p, n) {
       el("span", { class: "count" }, localPlays(n.plays.length))),
     !n.account && el("button", {
       class: "link", "aria-expanded": String(open), "aria-label": `Plays as ${n.name || "no name"}`,
-      onclick: () => {
-        p.peek = open ? null : n.key;
-        render();
-      },
+      onclick: () => localPeek(p, open ? null : n.key),
     }, open ? "Hide" : "See plays"),
-    open && el("ul", { class: "local-rows" }, n.plays.slice(0, 4).map((x) => localRow(x))));
+    open && localPeekList(p, n));
 }
 
 // a name with a play or two is mostly someone whose replay was watched or saved here
@@ -387,10 +435,7 @@ function localNameChip(p, n) {
   return el("button", {
     class: `local-chip${ticked ? " on" : ""}${open ? " open" : ""}`, "aria-expanded": String(open),
     "aria-label": `Plays as ${n.name || "no name"}${ticked ? ", ticked" : ""}`,
-    onclick: () => {
-      p.peek = open ? null : n.key;
-      render();
-    },
+    onclick: () => localPeek(p, open ? null : n.key),
   }, n.name || "No name", n.plays.length > 1 && el("span", {}, localCount(n.plays.length)));
 }
 
@@ -443,8 +488,8 @@ function localReview(p) {
   const others = localNames(p).filter((n) => !n.account);
   const mine = [snapshot.connection.username, ...others.filter((n) => p.mine.has(n.key)).map((n) => n.name || "No name")];
   const rows = tab === "left"
-    ? left.filter((x) => localFound(p, x.play))
-    : go.filter((x) => localFound(p, x)).map((play) => ({ play }));
+    ? left.filter((x) => localFound(p.q, x.play))
+    : go.filter((x) => localFound(p.q, x)).map((play) => ({ play }));
   const row = ({ play, why }) => localRow(play, why && LOCAL_LEFT[why](play), "", (!why || why === "you") && localLeave(p, play));
   const all = (tab === "left" ? rows.filter((x) => x.why === "you") : p.q ? rows : []).map((x) => x.play);
   const groups = Object.keys(LOCAL_LEFT_GROUPS).map((why) => [why, left.filter((x) => x.why === why).length]).filter(([, n]) => n);
@@ -454,6 +499,7 @@ function localReview(p) {
       el("div", { class: "local-side" },
         el("div", { class: "local-facts" },
           LOCAL_GAMES.map(([g, name]) => [name, go.filter((x) => x.client === g).length]).filter(([, n]) => n).map(([name, n]) => localFact(name, localCount(n))),
+          p.known > 0 && localFact("Already on Mania Tracker", localCount(p.known)),
           others.length > 0 && el("div", { class: "local-fact" },
             el("span", {}, "Played as ", el("b", {}, mine.join(", "))),
             el("button", { class: "link", onclick: () => { p.step = "names"; render(); } }, "Change"))),
@@ -543,7 +589,7 @@ function localView() {
     el("div", { class: "head" },
       el("p", { class: "group" }, "Local plays"),
       el("button", { class: "link back", onclick: closeLocal }, p.from === "plays" ? "Back to plays" : "Back to settings")),
-    p.step === "send" ? localSending() : !p.plays?.length ? localScan(p) : p.step === "names" ? localNamesStep(p) : localReview(p));
+    p.step === "send" ? localSending() : !p.plays || (!p.plays.length && !p.known) ? localScan(p) : p.step === "names" ? localNamesStep(p) : localReview(p));
 }
 
 function localSetting() {

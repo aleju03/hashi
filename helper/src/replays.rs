@@ -650,21 +650,19 @@ pub(crate) async fn cover_file(b: &Arc<Bridge>, item: &Item) -> Option<PathBuf> 
         return tokio::task::spawn_blocking(move || crate::etterna::background(&chart)).await.ok().flatten();
     }
     let songs = &b.songs_dir();
-    let mut tries: Vec<PathBuf> = vec![];
-    if let Some(cover) = &item.play.cover {
-        if let Some(folder) = &cover.folder {
-            tries.push(songs.join(folder.replace('\\', "/")).join(&cover.file));
-        }
+    let named = item.play.cover.as_ref().and_then(|c| Some(songs.join(c.folder.as_ref()?.replace('\\', "/")).join(&c.file)));
+    if let Some(found) = named.and_then(|want| found_image(songs, want)) {
+        return Some(found);
     }
     // lazer's chart sits alone in files/, its background isn't next to it
-    if let (Some(source), false) = (item.chart.as_ref().and_then(|c| c.source.clone()), item.play.is_lazer()) {
-        if let Ok(bytes) = crate::read_capped(Path::new(&source), crate::MAX_CHART_BYTES).await {
-            if let Some(bg) = events_background(&String::from_utf8_lossy(&bytes)) {
-                tries.push(Path::new(&source).parent().unwrap_or(Path::new("")).join(bg.replace('\\', "/")));
-            }
-        }
-    }
-    tries.into_iter().find_map(|want| found_image(songs, want))
+    let source = item.chart.as_ref().and_then(|c| c.source.clone()).filter(|_| !item.play.is_lazer())?;
+    chart_cover(b, Path::new(&source)).await
+}
+
+pub(crate) async fn chart_cover(b: &Arc<Bridge>, chart: &Path) -> Option<PathBuf> {
+    let bytes = crate::read_capped(chart, crate::MAX_CHART_BYTES).await.ok()?;
+    let bg = events_background(&String::from_utf8_lossy(&bytes))?;
+    found_image(&b.songs_dir(), chart.parent()?.join(bg.replace('\\', "/")))
 }
 
 fn found_image(songs: &Path, want: PathBuf) -> Option<PathBuf> {

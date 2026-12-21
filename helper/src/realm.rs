@@ -317,6 +317,32 @@ pub(crate) fn scores(realm: &Realm) -> Option<Vec<(String, String)>> {
     )
 }
 
+// .osu hash → background file hash
+pub(crate) fn backgrounds(realm: &Realm) -> Option<HashMap<String, String>> {
+    let maps = realm.table("class_Beatmap")?.rows(&[("Hash", Kind::Str), ("BeatmapSet", Kind::Link), ("Metadata", Kind::Link)])?;
+    let named: HashMap<i64, Vec<Cell>> = realm.table("class_BeatmapMetadata")?.rows(&[("BackgroundFile", Kind::Str)])?.into_iter().collect();
+    let sets: HashMap<i64, Vec<Cell>> = realm.table("class_BeatmapSet")?.rows(&[("Files", Kind::Links)])?.into_iter().collect();
+    let usages: HashMap<i64, Vec<Cell>> = realm.table("class_RealmNamedFileUsage")?.rows(&[("File", Kind::Link), ("Filename", Kind::Str)])?.into_iter().collect();
+    let hashes: HashMap<i64, Vec<Cell>> = realm.table("class_File")?.rows(&[("Hash", Kind::Str)])?.into_iter().collect();
+    // a set's .osu files can write the same name with \ or another case
+    let same = |a: &str, b: &str| a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"));
+    let mut out = HashMap::new();
+    for (_, row) in maps {
+        let [Cell::Str(Some(chart)), Cell::Link(Some(set)), Cell::Link(Some(meta))] = &row[..] else { continue };
+        let Some([Cell::Str(Some(bg))]) = named.get(meta).map(Vec::as_slice) else { continue };
+        let Some([Cell::Links(files)]) = sets.get(set).map(Vec::as_slice) else { continue };
+        let found = files.iter().flatten().find_map(|k| {
+            let [Cell::Link(Some(file)), Cell::Str(Some(name))] = &usages.get(k)?[..] else { return None };
+            let [Cell::Str(Some(hash))] = &hashes.get(file)?[..] else { return None };
+            same(name, bg).then(|| hash.clone())
+        });
+        if let Some(hash) = found {
+            out.insert(chart.clone(), hash);
+        }
+    }
+    Some(out)
+}
+
 // every skin lazer has, by id and name. lazer's own built-in skins have no files and aren't kept
 pub(crate) fn skins(realm: &Realm) -> Option<Vec<(uuid::Uuid, String)>> {
     let rows = realm.table("class_Skin")?.rows(&[("ID", Kind::Uuid), ("Name", Kind::Str), ("Files", Kind::Links)])?;

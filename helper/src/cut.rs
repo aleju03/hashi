@@ -264,9 +264,12 @@ pub(crate) fn etterna_loads() -> Value {
 // plays of a cut stay in Hashi, a named one can't be told apart by its version
 const LIST_FILE: &str = "cuts.json";
 
+pub(crate) fn list(b: &Bridge) -> Vec<String> {
+    std::fs::read(b.env.data_dir.join(LIST_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
 pub(crate) fn is_cut(b: &Bridge, md5: &str) -> bool {
-    let list: Vec<String> = std::fs::read(b.env.data_dir.join(LIST_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    list.iter().any(|m| m == md5)
+    list(b).iter().any(|m| m == md5)
 }
 
 async fn remember_cut(b: &Bridge, md5: &str) {

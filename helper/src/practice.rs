@@ -99,7 +99,16 @@ pub(crate) fn find(b: &Bridge, md5: &str) -> Option<Practice> {
 
 // the version also catches a copy made on another computer
 pub(crate) fn is_practice(b: &Bridge, md5: &str, version: &str) -> bool {
-    version.starts_with(MARK) || version.starts_with(crate::cut::MARK) || find(b, md5).is_some() || crate::cut::is_cut(b, md5)
+    marked(version) || find(b, md5).is_some() || crate::cut::is_cut(b, md5)
+}
+
+pub(crate) fn marked(version: &str) -> bool {
+    version.starts_with(MARK) || version.starts_with(crate::cut::MARK)
+}
+
+// the practice maps and cuts made here, by md5, read once for checking many plays
+pub(crate) fn made_here(b: &Bridge) -> std::collections::HashSet<String> {
+    list_sync(b).into_iter().map(|p| p.md5).chain(crate::cut::list(b)).collect()
 }
 
 pub(crate) async fn make(b: &Arc<Bridge>, id: &str, o: Options) -> (u16, Value) {
