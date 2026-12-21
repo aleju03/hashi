@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::task::JoinSet;
@@ -13,6 +14,8 @@ use tokio::task::JoinSet;
 use crate::auth::{self, api, Fail, Req};
 use crate::types::{Binding, Item, Play};
 use crate::{log, now_ms, osr, queue, replays, Bridge, AUTOMATED_MODS};
+
+mod bundle;
 
 // .NET ticks (year 1) to the FILETIME ones (1601) in a replay's file name
 const FILETIME_TICKS: i64 = 504_911_232_000_000_000;
@@ -152,6 +155,8 @@ pub(crate) struct Limits {
     every_ms: i64,
     // how many results to ask for at once and how often, where the site answers that
     status: Option<(usize, i64)>,
+    // plays and bytes in one go, where the site takes many at once
+    bundle: Option<(usize, usize)>,
 }
 
 // None: the site doesn't take them
@@ -164,6 +169,10 @@ pub(crate) fn limits(caps: Option<&Value>) -> Option<Limits> {
         in_flight: n("max_in_flight", 32) as usize,
         every_ms: 60_000 / n("reservations_per_minute", 12).min(600) as i64,
         status: l.get("status_max_items").and_then(Value::as_u64).filter(|n| *n > 0).map(|max| (max.min(1000) as usize, n("status_poll_seconds", 30).clamp(1, 600) as i64 * 1000)),
+        bundle: l.get("bundle").and_then(|l| {
+            let n = |k: &str| l.get(k).and_then(Value::as_u64).filter(|n| *n > 0);
+            Some((n("max_plays")?.min(1000) as usize, n("max_bytes")?.min(64 << 20) as usize))
+        }),
     })
 }
 
@@ -1015,6 +1024,9 @@ enum Uploaded {
     Sent(String),
     Over(End),
     Gone,
+    // didn't go with the others: by itself, and when there's room again
+    Alone,
+    Later,
 }
 
 async fn upload(b: &Arc<Bridge>, number: u64, p: &Saved) -> Uploaded {
@@ -1079,7 +1091,13 @@ async fn run(b: &Arc<Bridge>, number: u64) {
         let gone: HashSet<&String> = j.sent.iter().chain(&j.held).map(|(id, _)| id).chain(j.results.iter().map(|(id, ..)| id)).collect();
         (j.plays.iter().map(|p| (p.id.clone(), p.clone())).collect(), j.plays.iter().map(|p| p.id.clone()).filter(|id| !gone.contains(id)).collect())
     };
-    let mut uploads: JoinSet<(String, Uploaded)> = JoinSet::new();
+    // the ones that don't go with others, all of them where the site takes them one by one
+    let mut alone: VecDeque<String> = VecDeque::new();
+    let mut uploads: JoinSet<Vec<(String, Uploaded)>> = JoinSet::new();
+    // the plays each upload carries
+    let mut carried: HashMap<tokio::task::Id, Vec<String>> = HashMap::new();
+    // how many go in the next bundle
+    let mut together = bundle::FIRST;
     let (mut next_start, mut next_ask, mut ask_at) = (0, 0, 0);
     let mut ask_held = None;
     let (mut saved, mut saved_at) = (None, 0);
@@ -1098,13 +1116,15 @@ async fn run(b: &Arc<Bridge>, number: u64) {
             (saved, saved_at) = (Some((waiting, held, done)), now);
             save(b).await;
         }
-        if stopped && !(left.is_empty() && uploads.is_empty()) {
+        if stopped && !(left.is_empty() && alone.is_empty() && uploads.is_empty()) {
             left.clear();
+            alone.clear();
             uploads.shutdown().await;
+            carried.clear();
             let blobs = b.st().local.job.as_ref().map(|j| j.blobs.clone()).unwrap_or_default();
             drop_blobs(b, blobs);
         }
-        if left.is_empty() && uploads.is_empty() && waiting == 0 {
+        if left.is_empty() && alone.is_empty() && uploads.is_empty() && waiting == 0 {
             if held == 0 {
                 break;
             }
@@ -1131,11 +1151,28 @@ async fn run(b: &Arc<Bridge>, number: u64) {
             }
         }
         if let (Turn::Send, Some(l)) = (&turn, &limits) {
-            if now >= next_start && uploads.len() < UPLOADS && uploads.len() + waiting < l.in_flight {
-                if let Some(id) = left.pop_front() {
+            let going: usize = carried.values().map(Vec::len).sum();
+            let room = l.in_flight.saturating_sub(going + waiting);
+            // a network that stops a connection after its first few KB can't carry a bundle
+            let bundle = l.bundle.filter(|_| !b.st().stalled);
+            if bundle.is_none() {
+                alone.append(&mut left);
+            }
+            if now >= next_start && uploads.len() < UPLOADS && room > 0 {
+                if let Some(id) = alone.pop_front() {
                     next_start = now + l.every_ms;
-                    let (b2, p) = (b.clone(), plays[&id].clone());
-                    uploads.spawn(async move { (id, upload(&b2, number, &p).await) });
+                    let (b2, p, ids) = (b.clone(), plays[&id].clone(), vec![id.clone()]);
+                    let task = uploads.spawn(async move { vec![(id, upload(&b2, number, &p).await)] });
+                    carried.insert(task.id(), ids);
+                    continue;
+                }
+            }
+            if let Some((most, max_bytes)) = bundle.filter(|_| alone.is_empty() && uploads.len() < bundle::BUNDLES) {
+                let some: Vec<Saved> = left.drain(..together.min(most).min(room).min(left.len())).map(|id| plays[&id].clone()).collect();
+                if !some.is_empty() {
+                    let (b2, ids) = (b.clone(), some.iter().map(|p| p.id.clone()).collect());
+                    let task = uploads.spawn(async move { bundle::send(&b2, number, some, max_bytes).await });
+                    carried.insert(task.id(), ids);
                     continue;
                 }
             }
@@ -1153,7 +1190,7 @@ async fn run(b: &Arc<Bridge>, number: u64) {
                     }
                 }
                 for id in again {
-                    send_again(b, &mut left, id);
+                    send_again(b, &mut alone, id);
                 }
                 continue;
             }
@@ -1171,29 +1208,51 @@ async fn run(b: &Arc<Bridge>, number: u64) {
             if let Some(end) = result(&item) {
                 finish(b, number, p, end);
             } else if item.phase == "send" {
-                send_again(b, &mut left, id);
+                send_again(b, &mut alone, id);
             } else {
                 ask_at += 1;
             }
             continue;
         }
         tokio::select! {
-            Some(up) = uploads.join_next(), if !uploads.is_empty() => match up {
-                Ok((id, Uploaded::Sent(submission))) => {
-                    if let Some(j) = b.st().local.job.as_mut().filter(|j| j.number == number) {
-                        j.sent.push((id, submission));
+            Some(up) = uploads.join_next_with_id(), if !uploads.is_empty() => match up {
+                Ok((task, ups)) => {
+                    carried.remove(&task);
+                    if ups.len() > 1 {
+                        let went = ups.iter().any(|(_, up)| matches!(up, Uploaded::Sent(_)));
+                        together = if went { usize::MAX } else { bundle::FIRST };
+                    }
+                    for (id, up) in ups {
+                        match up {
+                            Uploaded::Sent(submission) => {
+                                if let Some(j) = b.st().local.job.as_mut().filter(|j| j.number == number) {
+                                    j.sent.push((id, submission));
+                                }
+                            }
+                            Uploaded::Over(end) => finish(b, number, &plays[&id], end),
+                            Uploaded::Alone => alone.push_back(id),
+                            Uploaded::Later => left.push_back(id),
+                            Uploaded::Gone => {}
+                        }
                     }
                 }
-                Ok((id, Uploaded::Over(end))) => finish(b, number, &plays[&id], end),
-                Ok((_, Uploaded::Gone)) => {}
-                Err(e) => log!("local plays: an upload stopped ({e})"),
+                Err(e) => {
+                    log!("local plays: an upload stopped ({e})");
+                    let mut ids = carried.remove(&e.id()).unwrap_or_default();
+                    if ids.len() > 1 {
+                        together = bundle::FIRST;
+                        alone.extend(ids);
+                    } else if let Some(id) = ids.pop() {
+                        finish(b, number, &plays[&id], ("failed", Some("It couldn't be sent.".into())));
+                    }
+                }
             },
             () = tokio::time::sleep(Duration::from_millis(100)) => {}
         }
     }
     {
         let mut s = b.st();
-        let gone = matches!(s.local.job.as_ref(), Some(j) if j.number == number && !(left.is_empty() && uploads.is_empty() && j.sent.is_empty() && j.held.is_empty()));
+        let gone = matches!(s.local.job.as_ref(), Some(j) if j.number == number && !(left.is_empty() && alone.is_empty() && uploads.is_empty() && j.sent.is_empty() && j.held.is_empty()));
         if gone {
             log!("local plays: connected to another account, the rest aren't sent");
             s.local.job = None;

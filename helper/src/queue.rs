@@ -359,7 +359,7 @@ fn outgrew_manifest(item: &Item) -> bool {
         && item.play.etterna.as_ref().is_some_and(|e| e.get(RESULTS).is_some())
 }
 
-fn manifest(item: &Item, results_as_file: bool) -> Value {
+pub(crate) fn manifest(item: &Item, results_as_file: bool) -> Value {
     let replay = item.replay.as_ref();
     let chart = item.chart.as_ref();
     let mut m = json!({
@@ -440,7 +440,7 @@ fn upload_path(api_prefix: &str, p: &Value) -> Result<String, Fail> {
     Ok(rest.to_string())
 }
 
-fn needs(receipt: &Value, asset: &str) -> bool {
+pub(crate) fn needs(receipt: &Value, asset: &str) -> bool {
     crate::types::truthy(receipt.get(format!("needs_{asset}").as_str()).unwrap_or(&Value::Null))
 }
 
@@ -448,7 +448,7 @@ const STALL_SECS: u64 = if cfg!(test) { 1 } else { 15 };
 const PART_BYTES: usize = 12 * 1024;
 const PART_TRIES: u32 = 4;
 
-fn put_req(body: Bytes, timeout: Duration) -> Req {
+pub(crate) fn put_req(body: Bytes, timeout: Duration) -> Req {
     Req {
         method: reqwest::Method::PUT,
         headers: vec![("content-type", "application/octet-stream".into())],
