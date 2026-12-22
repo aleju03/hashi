@@ -1061,7 +1061,8 @@ pub(crate) mod tests {
         assert_eq!(crate::redact("in /home/jane, and /Users/jane/osu", "/x/y"), "in /home/<user>, and /Users/<user>/osu");
         assert_eq!(crate::redact("upload part /api/users/12/replay: 500", "/x/y"), "upload part /api/users/12/replay: 500");
         assert_eq!(crate::redact("nothing here", "/x/y"), "nothing here");
-        assert_eq!(crate::redact("/home/janet/a and /home/jan/b", "/home/jan"), "/home/<user>/a and ~/b");
+        let shown = if cfg!(windows) { "%USERPROFILE%" } else { "~" };
+        assert_eq!(crate::redact("/home/janet/a and /home/jan/b", "/home/jan"), format!("/home/<user>/a and {shown}/b"));
     }
 
     #[tokio::test]
