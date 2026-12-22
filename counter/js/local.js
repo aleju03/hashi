@@ -7,6 +7,7 @@ let localKept = null;
 
 const LOCAL_ROWS = 8;
 const LOCAL_ASK_MS = 1000;
+const LOCAL_TOLD = "hashi-local-told";
 const LOCAL_GAMES = [["stable", "osu!stable"], ["lazer", "osu!lazer"]];
 const LOCAL_LEFT = {
   you: () => "You left it out",
@@ -60,9 +61,17 @@ async function findLocalGames() {
 
 function closeLocal() {
   localKept = localPage && !localJob && !localPage.error && localPage.step !== "start" ? localPage : null;
-  localPage = null;
-  if (localJob?.over) localJob = null;
+  dropLocal();
   render();
+}
+
+// the results are kept until they've been seen here, also when the window closes on them
+function dropLocal() {
+  if (localPage && localJob?.over) {
+    tellLocal("seen");
+    localJob = null;
+  }
+  localPage = null;
 }
 
 async function scanLocal() {
@@ -191,12 +200,14 @@ async function followLocal(job) {
     await new Promise((r) => setTimeout(r, LOCAL_ASK_MS));
   }
   if (localJob !== job) return;
-  tellLocal("seen");
+  // once, though they're picked up again by every window opened before they're seen
+  const told = `${job.plays.size} ${job.plays.keys().next().value}`;
+  const again = stored(LOCAL_TOLD, null) === told;
+  store(LOCAL_TOLD, told);
   if (localPage) localPage.tab = null;
-  else {
+  else if (!again) {
     const { taken } = job.count;
     toast({ kind: "local", label: "Local plays", line: localHeadline(job), sub: taken > 0 && `${localPlays(taken)} blocked` });
-    localJob = null;
   }
   render();
 }
@@ -600,7 +611,7 @@ function localSending() {
         el("div", { class: "local-go" },
           job.over
             ? job.stopped
-              ? el("button", { class: "key go", onclick: () => { localJob = null; openLocal(); scanLocal(); render(); } }, "Start again")
+              ? el("button", { class: "key go", onclick: () => { dropLocal(); openLocal(); scanLocal(); render(); } }, "Start again")
               : profile && el("a", { class: "link", href: profile, target: "_blank", rel: "noreferrer" }, "Your profile on Mania Tracker")
             : !allSent && [
                 el("button", {
@@ -637,6 +648,6 @@ function localSetting() {
       el("span", { class: "title" }, "Local plays"),
       el("span", { class: "line" }, going
         ? `${localCount(going.n)} of ${localCount(going.of)} ${going.text}.`
-        : "Sends the plays osu! already has saved on this computer.")),
+        : localJob ? `${localHeadline(localJob)}.` : "Sends the plays osu! already has saved on this computer.")),
     el("button", { class: "key go", onclick: () => openLocal() }, "Open"));
 }

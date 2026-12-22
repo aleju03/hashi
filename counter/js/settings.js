@@ -361,7 +361,8 @@ function settings(c, host, reconnect) {
 
 function toggleSettings() {
   settingsOpen = !settingsOpen;
-  ettPage = localPage = null;
+  ettPage = null;
+  dropLocal();
   if (settingsOpen) {
     settingsTab = "account";
     if (updateCheck !== "checking") updateCheck = null;
