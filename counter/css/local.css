@@ -358,46 +358,6 @@
   color: #fff;
 }
 
-.local-strip {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  width: 100%;
-  margin: 12px 0 4px;
-  padding: 10px 12px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--osu-b4);
-  color: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.local-strip:hover {
-  background: var(--osu-b3);
-}
-
-.local-strip:hover .local-bar {
-  background: var(--osu-b1);
-}
-
-.local-strip .title {
-  font-weight: 700;
-}
-
-.local-strip .count {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--osu-f1);
-}
-
-.local-strip .local-bar {
-  flex-basis: 100%;
-  height: 6px;
-  margin-top: 8px;
-}
-
 @media (min-width: 980px) {
   .roomy .local-cols {
     display: grid;

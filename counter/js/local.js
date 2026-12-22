@@ -37,20 +37,19 @@ const localDate = (at) => new Date(at).toLocaleDateString("en-US", { year: "nume
 
 const localRunning = () => !!localJob && !localJob.over;
 
-function openLocal(from = "settings") {
+function openLocal() {
   settingsOpen = true;
   ettPage = null;
   if (!localJob && localKept && localKept.user === snapshot.connection.username) {
-    localPage = Object.assign(localKept, { from });
+    localPage = localKept;
     return render();
   }
-  localPage = { from, user: snapshot.connection.username, step: localJob ? "send" : "scan", found: {}, plays: null, mine: new Set(), out: new Set(), q: "", peek: null, tab: null, at: 0 };
+  localPage = { user: snapshot.connection.username, step: localJob ? "send" : "scan", found: {}, plays: null, mine: new Set(), out: new Set(), q: "", peek: null, tab: null, at: 0 };
   render();
   if (!localJob) scanLocal();
 }
 
 function closeLocal() {
-  if (localPage?.from === "plays") settingsOpen = false;
   localKept = localPage && !localJob && !localPage.error ? localPage : null;
   localPage = null;
   if (localJob?.over) localJob = null;
@@ -563,7 +562,7 @@ function localSending() {
         el("div", { class: "local-go" },
           job.over
             ? job.stopped
-              ? el("button", { class: "key go", onclick: () => { localJob = null; openLocal(localPage.from); } }, "Start again")
+              ? el("button", { class: "key go", onclick: () => { localJob = null; openLocal(); } }, "Start again")
               : profile && el("a", { class: "link", href: profile, target: "_blank", rel: "noreferrer" }, "Your profile on Mania Tracker")
             : !allSent && [
                 el("button", {
@@ -588,7 +587,7 @@ function localView() {
   return el("div", { class: "settings local" },
     el("div", { class: "head" },
       el("p", { class: "group" }, "Local plays"),
-      el("button", { class: "link back", onclick: closeLocal }, p.from === "plays" ? "Back to plays" : "Back to settings")),
+      el("button", { class: "link back", onclick: closeLocal }, "Back to settings")),
     p.step === "send" ? localSending() : !p.plays || (!p.plays.length && !p.known) ? localScan(p) : p.step === "names" ? localNamesStep(p) : localReview(p));
 }
 
@@ -602,13 +601,4 @@ function localSetting() {
         ? `${localCount(going.n)} of ${localCount(going.of)} ${going.text}.`
         : "Sends the plays osu! already has saved on this computer.")),
     el("button", { class: "key go", onclick: () => openLocal() }, going ? "Open" : "Find them"));
-}
-
-function localStrip() {
-  if (!localRunning()) return null;
-  const { n, of, text } = localProgress(localJob);
-  return el("button", { class: "local-strip", onclick: () => openLocal("plays") },
-    el("span", { class: "title" }, localAllSent(localJob) ? "Local plays sent" : localJob.paused ? "Local plays paused" : "Sending local plays"),
-    el("span", { class: "count" }, `${localCount(n)} of ${localCount(of)} ${text}`),
-    localBar(localJob));
 }

@@ -165,7 +165,7 @@ function home(c, host) {
         ? trainerView()
       : analysis
         ? analysisView()
-      : [localStrip(), pickedMap(), snapshot.plays.length
+      : [pickedMap(), snapshot.plays.length
         ? playList(snapshot.plays)
         : el("div", { class: "nothing" },
             el("p", { class: "say" }, snapshot.sendPlays ? "No plays yet." : "Sending plays is off."),
