@@ -29,6 +29,48 @@
   overflow-wrap: anywhere;
 }
 
+.local-games {
+  display: flex;
+  gap: 16px;
+  max-width: 520px;
+  margin: 18px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.local-games li {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+}
+
+.local-games .local-box {
+  margin: 0 0 8px;
+}
+
+.local-games text {
+  font-size: 14px;
+  font-weight: 700;
+  text-anchor: middle;
+  fill: var(--accent);
+  stroke: none;
+}
+
+.local-games b {
+  font-size: 14px;
+  color: #fff;
+}
+
+.local-games li > span:last-child {
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--osu-f1);
+  overflow-wrap: anywhere;
+}
+
 .local-fact b {
   font-weight: 700;
   font-variant-numeric: tabular-nums;

@@ -392,6 +392,9 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             let since = query.iter().find(|(k, _)| k == "since").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
             return json(200, &crate::local::status(b, since, query.iter().any(|(k, _)| k == "plays")));
         }
+        if path == "/local/games" {
+            return json(200, &crate::local::games(b));
+        }
         if path == "/state" {
             let mut res = json(200, &b.snapshot());
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

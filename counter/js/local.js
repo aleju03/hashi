@@ -44,13 +44,22 @@ function openLocal() {
     localPage = localKept;
     return render();
   }
-  localPage = { user: snapshot.connection.username, step: localJob ? "send" : "scan", found: {}, plays: null, mine: new Set(), out: new Set(), q: "", peek: null, tab: null, at: 0 };
+  localPage = { user: snapshot.connection.username, step: localJob ? "send" : "start", games: null, found: {}, plays: null, mine: new Set(), out: new Set(), q: "", peek: null, tab: null, at: 0 };
   render();
-  if (!localJob) scanLocal();
+  if (!localJob) findLocalGames();
+}
+
+// which games are here, so nothing is read until it's asked for
+async function findLocalGames() {
+  const p = localPage;
+  const res = await fetch(`${BRIDGE}/local/games`).catch(() => null);
+  const games = res?.ok ? await res.json().catch(() => null) : null;
+  Object.assign(p, { games: games ?? {}, error: games ? null : "Couldn't look for osu!." });
+  if (localPage === p && p.step === "start") render();
 }
 
 function closeLocal() {
-  localKept = localPage && !localJob && !localPage.error ? localPage : null;
+  localKept = localPage && !localJob && !localPage.error && localPage.step !== "start" ? localPage : null;
   localPage = null;
   if (localJob?.over) localJob = null;
   render();
@@ -79,6 +88,7 @@ async function scanLocal() {
     if (!res.ok) throw new Error();
     const out = await res.json();
     p.found = out.found ?? {};
+    p.unread = out.unread;
     // the ones the site already had last time, not looked at again
     p.known = out.known ?? 0;
     p.plays = out.plays.map((x) => ({ ...x, title: x.title || "Unknown map" })).sort((a, b) => b.at - a.at);
@@ -245,6 +255,17 @@ const BOX_DOODLE = `<svg viewBox="0 0 84 62" width="84" height="62" aria-hidden=
   <path class="tape" d="M42 27.5q.5 5 0 9"/>
 </g></svg>`;
 
+function folderDoodle() {
+  const node = el("span", { class: "local-box" });
+  node.innerHTML = `<svg viewBox="0 -8 84 76" width="100" height="90" aria-hidden="true"><g class="ink">
+    <path class="ground" d="M3 65q20-3 40-1t38-1"/>
+    <path class="flap" d="M10 62q-1-19-.5-38.500 9-1.500 18-.5l5 6.500q21-1 41.500 0 1 16 0 32.500z"/>
+    <path class="sheet" d="M42-4q20 .5 20.500 20.500Q62 37 42 37.500 22 37 21.500 16.500 22-3.500 42-4z"/>
+    <path class="side" d="M10 37q32-1.500 64.500 0 .5 12.500 0 25.500-32 1-64.500 0-.5-13 0-25.500z"/>
+  </g><text x="42" y="22">osu!</text></svg>`;
+  return node;
+}
+
 function boxDoodle() {
   const node = el("span", { class: "local-box" });
   node.innerHTML = BOX_DOODLE;
@@ -366,11 +387,28 @@ function localTabs(tabs, current) {
 const localFact = (label, value, cls = "") => el("div", { class: `local-fact ${cls}` }, el("span", {}, label), el("b", {}, value));
 
 // only the default folders are known until the game has been open, so one installed elsewhere isn't seen
-function localUnseen(p) {
-  const unseen = LOCAL_GAMES.filter(([g]) => p.found[g] == null).map(([, name]) => name);
+function localUnseen(p, seen = p.found) {
+  if (p.unread) return "osu!lazer's plays couldn't be read.";
+  const unseen = LOCAL_GAMES.filter(([g]) => seen[g] == null).map(([, name]) => name);
   if (!unseen.length) return null;
   if (unseen.length === LOCAL_GAMES.length) return "If osu! is installed somewhere else, open it and look again.";
   return `${unseen[0]} wasn't found. If you play it, open it and look again.`;
+}
+
+function localStart(p) {
+  if (!p.games) return boxDoodle();
+  const games = LOCAL_GAMES.filter(([g]) => p.games[g] != null);
+  const unseen = !p.error && localUnseen(p, p.games);
+  return [
+    el("p", { class: "say" }, p.error ?? (games.length ? `Found ${games.map(([, name]) => name).join(" and ")}` : "osu! wasn't found.")),
+    games.length > 0 && el("ul", { class: "local-games" }, games.map(([g, name]) => el("li", {}, folderDoodle(), el("b", {}, name), el("span", {}, p.games[g])))),
+    games.length > 0 && el("p", { class: "caption" }, "Looks through your saved replays and finds their maps. You pick what to send after."),
+    unseen && el("p", { class: "caption" }, unseen),
+    el("div", { class: "local-go" },
+      games.length > 0 && el("button", { class: "primary", onclick: () => { scanLocal(); render(); } }, "Search for plays"),
+      (p.error || unseen) && el("button", { class: games.length ? "link" : "key go", onclick: findLocalGames }, "Look again"),
+      !games.length && boxDoodle()),
+  ];
 }
 
 function localScanStep(p) {
@@ -562,7 +600,7 @@ function localSending() {
         el("div", { class: "local-go" },
           job.over
             ? job.stopped
-              ? el("button", { class: "key go", onclick: () => { localJob = null; openLocal(); } }, "Start again")
+              ? el("button", { class: "key go", onclick: () => { localJob = null; openLocal(); scanLocal(); render(); } }, "Start again")
               : profile && el("a", { class: "link", href: profile, target: "_blank", rel: "noreferrer" }, "Your profile on Mania Tracker")
             : !allSent && [
                 el("button", {
@@ -588,7 +626,7 @@ function localView() {
     el("div", { class: "head" },
       el("p", { class: "group" }, "Local plays"),
       el("button", { class: "link back", onclick: closeLocal }, "Back to settings")),
-    p.step === "send" ? localSending() : !p.plays || (!p.plays.length && !p.known) ? localScan(p) : p.step === "names" ? localNamesStep(p) : localReview(p));
+    p.step === "send" ? localSending() : p.step === "start" ? localStart(p) : !p.plays || (!p.plays.length && !p.known) ? localScan(p) : p.step === "names" ? localNamesStep(p) : localReview(p));
 }
 
 function localSetting() {
@@ -600,5 +638,5 @@ function localSetting() {
       el("span", { class: "line" }, going
         ? `${localCount(going.n)} of ${localCount(going.of)} ${going.text}.`
         : "Sends the plays osu! already has saved on this computer.")),
-    el("button", { class: "key go", onclick: () => openLocal() }, going ? "Open" : "Find them"));
+    el("button", { class: "key go", onclick: () => openLocal() }, "Open"));
 }

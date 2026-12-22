@@ -28,6 +28,8 @@ pub(crate) struct Local {
     // (done, of) while asking the site
     checked: (usize, usize),
     found: BTreeMap<String, usize>,
+    // lazer is here, but its database couldn't be read
+    unread: bool,
     plays: HashMap<String, Saved>,
     job: Option<Job>,
     jobs: u64,
@@ -333,7 +335,10 @@ fn stable_without_replay(dir: &Path, names: &HashSet<String>) -> Vec<Saved> {
     })
 }
 
-fn lazer_replays(files: &Path) -> Result<Vec<ReplayFile>, String> {
+// md5 → (lazer's chart, its background)
+type LazerMaps = HashMap<String, (PathBuf, Option<PathBuf>)>;
+
+fn lazer_replays(files: &Path) -> Result<(Vec<ReplayFile>, LazerMaps), String> {
     let db = files.parent().ok_or("no lazer folder")?.join("client.realm");
     let realm = std::fs::read(&db).ok().and_then(crate::realm::Realm::open);
     let scores = realm.as_ref().and_then(crate::realm::scores).ok_or("couldn't read lazer's scores")?;
@@ -342,7 +347,10 @@ fn lazer_replays(files: &Path) -> Result<Vec<ReplayFile>, String> {
         let hash = Some(hash).filter(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()))?;
         Some(files.join(&hash[..1]).join(hash.get(..2)?).join(hash))
     };
-    Ok(scores.into_iter().filter_map(|(replay, chart)| Some((path(&replay)?, path(&chart), backgrounds.get(&chart).and_then(|h| path(h))))).collect())
+    let cover = |chart: &str| backgrounds.get(chart).and_then(|h| path(h));
+    let maps = realm.as_ref().and_then(crate::realm::maps).unwrap_or_default();
+    let maps = maps.into_iter().filter_map(|(md5, chart)| Some((md5, (path(&chart)?, cover(&chart))))).collect();
+    Ok((scores.into_iter().filter_map(|(replay, chart)| Some((path(&replay)?, path(&chart), cover(&chart)))).collect(), maps))
 }
 
 // disk-bound
@@ -501,10 +509,34 @@ fn add_charts(plays: &mut [Saved], listed: HashMap<String, (PathBuf, Chart)>, so
             continue;
         };
         play.chart = Some(file.clone());
-        (play.artist, play.title, play.version, play.keys, play.map_id) = (c.artist.clone(), c.title.clone(), c.version.clone(), Some(c.keys), c.id);
+        (play.artist, play.title, play.version, play.keys, play.map_id) = (c.artist.clone(), c.title.clone(), c.version.clone(), c.mania.then_some(c.keys), c.id);
         // the site refuses converts
         if !c.mania {
             play.missing = Some("convert");
+        }
+    }
+}
+
+// a map that's only in lazer, for a play that has none
+fn borrow_charts(plays: &mut [Saved], maps: &LazerMaps) {
+    for p in plays.iter_mut().filter(|p| p.chart.is_none()) {
+        if let Some((file, cover)) = maps.get(&p.md5).filter(|(file, _)| file.is_file()) {
+            p.chart = Some(file.clone());
+            p.cover.clone_from(cover);
+        }
+    }
+}
+
+// practice maps and cuts keep their plays here, as when they're played
+fn leave_out_made(plays: &mut [Saved], made: &HashMap<String, Option<(String, String)>>) {
+    for p in plays {
+        let known = made.get(&p.md5);
+        if known.is_none() && !crate::practice::marked(&p.version) {
+            continue;
+        }
+        p.missing = Some("practice");
+        if let Some(Some((title, version))) = known.filter(|_| p.title.is_empty()) {
+            (p.title, p.version) = (title.clone(), version.clone());
         }
     }
 }
@@ -530,6 +562,7 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
                 s.local.scanning = true;
                 s.local.doing = Some("files");
                 s.local.found.clear();
+                s.local.unread = false;
                 break Scanning(b);
             }
         }
@@ -549,7 +582,21 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
     let list: Vec<Value> = plays.iter().map(Saved::public).collect();
     let mut s = b.st();
     s.local.plays = plays.into_iter().map(|p| (p.id.clone(), p)).collect();
-    Ok(json!({ "plays": list, "found": s.local.found, "known": known }))
+    Ok(json!({ "plays": list, "found": s.local.found, "unread": s.local.unread, "known": known }))
+}
+
+// lazer's files, where its database is there too: an old install can leave the folder behind
+fn lazer_files(b: &Arc<Bridge>) -> Option<PathBuf> {
+    let files = b.st().reader.lazer_files_dir.clone();
+    (files.is_dir() && files.parent()?.join("client.realm").is_file()).then_some(files)
+}
+
+// where each game is, before anything of theirs is read
+pub(crate) fn games(b: &Arc<Bridge>) -> Value {
+    let stable = Some(b.replay_dir()).filter(|d| d.is_dir()).and_then(|d| d.ancestors().nth(2).map(Path::to_path_buf));
+    let lazer = lazer_files(b).and_then(|f| f.parent().map(Path::to_path_buf));
+    let games: BTreeMap<&str, String> = [("stable", stable), ("lazer", lazer)].into_iter().filter_map(|(g, dir)| Some((g, dir?.display().to_string()))).collect();
+    json!(games)
 }
 
 async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
@@ -626,21 +673,31 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
 
 // the plays, and how many the site already has that weren't read again
 async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
-    let (replay_dir, lazer_files) = (b.replay_dir(), b.st().reader.lazer_files_dir.clone());
+    let (replay_dir, lazer_files) = (b.replay_dir(), lazer_files(b));
     let (db, songs) = (replay_dir.ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
     let known: HashSet<u64> = b.st().local.known.as_ref().map(|k| k.keys.clone()).unwrap_or_default();
     let started = std::time::Instant::now();
     let b2 = b.clone();
-    let (mut plays, skipped) = tokio::task::spawn_blocking(move || {
-        let (mut files, mut names) = (vec![], HashSet::new());
+    let (mut plays, skipped, lazer_maps) = tokio::task::spawn_blocking(move || {
+        let (mut files, mut names, mut lazer_maps) = (vec![], HashSet::new(), LazerMaps::new());
         if replay_dir.is_dir() {
             b2.st().local.found.insert("stable".into(), 0);
             (files, names) = stable_replays(&replay_dir);
         }
         let stable = files.len();
-        if lazer_files.is_dir() {
-            b2.st().local.found.entry("lazer".into()).or_default();
-            files.extend(lazer_replays(&lazer_files)?);
+        if let Some(dir) = lazer_files {
+            match lazer_replays(&dir) {
+                Ok((more, maps)) => {
+                    lazer_maps = maps;
+                    b2.st().local.found.entry("lazer".into()).or_default();
+                    files.extend(more);
+                }
+                Err(e) if replay_dir.is_dir() => {
+                    log!("local plays: {e}, only stable's are listed");
+                    b2.st().local.unread = true;
+                }
+                Err(e) => return Err(e),
+            }
         }
         // [stable's, lazer's]
         let mut skipped = [0; 2];
@@ -669,7 +726,7 @@ async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
             plays.extend(more);
         }
         b2.st().local.doing = Some("maps");
-        Ok::<_, String>((plays, skipped[0] + skipped[1]))
+        Ok::<_, String>((plays, skipped[0] + skipped[1], lazer_maps))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -686,14 +743,14 @@ async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
     .map_err(|e| e.to_string())?;
     // osu! writes its list when it closes, the maps added since are only in Songs
     let songs = replays::find_charts(b, wanted, since).await;
+    for p in plays.iter_mut().filter(|p| p.chart.is_none()) {
+        p.chart = listed.get(&p.md5).map(|(file, _)| file).or_else(|| songs.get(&p.md5)).cloned();
+    }
     let b3 = b.clone();
     let plays = tokio::task::spawn_blocking(move || {
+        borrow_charts(&mut plays, &lazer_maps);
         add_charts(&mut plays, listed, &songs);
-        // practice maps and cuts keep their plays here, as when they're played
-        let made = crate::practice::made_here(&b3);
-        for p in plays.iter_mut().filter(|p| made.contains(&p.md5) || crate::practice::marked(&p.version)) {
-            p.missing = Some("practice");
-        }
+        leave_out_made(&mut plays, &crate::practice::made_here(&b3));
         plays
     })
     .await
@@ -1297,6 +1354,34 @@ mod tests {
     }
 
     #[test]
+    fn maps_only_lazer_has() {
+        let root = std::env::temp_dir().join(format!("hashi-borrow-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut maps = LazerMaps::new();
+        let mut plays = vec![];
+        for (mode, title) in [(3, "mania"), (0, "circles")] {
+            let osu = format!("osu file format v14\n[General]\nMode: {mode}\n[Metadata]\nTitle:{title}\nArtist:A\nVersion:v\n[Difficulty]\nCircleSize:4\n");
+            let md5 = replays::md5_hex(osu.as_bytes());
+            let file = root.join(title);
+            std::fs::write(&file, osu).unwrap();
+            maps.insert(md5.clone(), (file, Some("bg".into())));
+            plays.push(Saved { md5, ..Default::default() });
+        }
+        maps.insert("gone".into(), (root.join("gone"), None));
+        plays.extend(["gone", "drill", "cut"].map(|md5| Saved { md5: md5.into(), ..Default::default() }));
+        borrow_charts(&mut plays, &maps);
+        add_charts(&mut plays, HashMap::new(), &HashMap::new());
+        let made = HashMap::from([("drill".to_string(), Some(("Song".to_string(), "part".to_string()))), ("cut".into(), None)]);
+        leave_out_made(&mut plays, &made);
+        let seen: Vec<_> = plays.iter().map(|p| (p.title.as_str(), p.keys, p.missing, p.cover.is_some())).collect();
+        assert_eq!(
+            seen,
+            [("mania", Some(4), None, true), ("circles", None, Some("convert"), true), ("", None, Some("map"), false), ("Song", None, Some("practice"), false), ("", None, Some("practice"), false)]
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn maps_from_osus_own_list() {
         let root = std::env::temp_dir().join(format!("hashi-list-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("sub/1 A - B")).unwrap();
@@ -1532,6 +1617,18 @@ mod tests {
         let first_found = b.st().local.found.clone();
         assert_eq!(first_found["stable"], 10, "the copy is the same play");
 
+        // a folder lazer left behind, then a database that can't be read: stable's are still found
+        let lazer = root.join("lazer");
+        std::fs::create_dir_all(lazer.join("files")).unwrap();
+        b.st().reader.lazer_files_dir = lazer.join("files");
+        assert_eq!(games(&b), json!({ "stable": root.display().to_string() }));
+        assert_eq!(find(&b).await.unwrap().0.len(), 8);
+        assert!(!b.st().local.unread && !b.st().local.found.contains_key("lazer"));
+        std::fs::write(lazer.join("client.realm"), "not a realm").unwrap();
+        assert_eq!(games(&b)["lazer"], json!(lazer.display().to_string()));
+        assert_eq!(find(&b).await.unwrap().0.len(), 8);
+        assert!(b.st().local.unread && !b.st().local.found.contains_key("lazer"));
+
         // looked again: the two the site has aren't read or asked about, and still count once as found
         let again = scan(&b).await.unwrap();
         assert_eq!((&again["known"], &again["found"]["stable"]), (&json!(2), &json!(10)));
@@ -1619,7 +1716,7 @@ mod tests {
     #[ignore = "reads this computer's own lazer"]
     async fn lazer_backgrounds_here() {
         let (b, dir) = crate::auth::tests::test_bridge("http://localhost:3000");
-        let files = lazer_replays(&b.env.lazer_dir.join("files")).unwrap();
+        let (files, _) = lazer_replays(&b.env.lazer_dir.join("files")).unwrap();
         let found = files.iter().filter(|(_, _, cover)| cover.as_ref().is_some_and(|f| f.is_file())).count();
         println!("{found} of {} lazer plays have their background", files.len());
         assert!(found > 0);

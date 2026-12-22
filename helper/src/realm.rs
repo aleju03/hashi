@@ -317,6 +317,19 @@ pub(crate) fn scores(realm: &Realm) -> Option<Vec<(String, String)>> {
     )
 }
 
+// each map's md5 and its .osu's hash
+pub(crate) fn maps(realm: &Realm) -> Option<Vec<(String, String)>> {
+    let rows = realm.table("class_Beatmap")?.rows(&[("MD5Hash", Kind::Str), ("Hash", Kind::Str)])?;
+    Some(
+        rows.into_iter()
+            .filter_map(|(_, row)| match &row[..] {
+                [Cell::Str(Some(md5)), Cell::Str(Some(hash))] => Some((md5.clone(), hash.clone())),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 // .osu hash → background file hash
 pub(crate) fn backgrounds(realm: &Realm) -> Option<HashMap<String, String>> {
     let maps = realm.table("class_Beatmap")?.rows(&[("Hash", Kind::Str), ("BeatmapSet", Kind::Link), ("Metadata", Kind::Link)])?;

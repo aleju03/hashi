@@ -106,9 +106,11 @@ pub(crate) fn marked(version: &str) -> bool {
     version.starts_with(MARK) || version.starts_with(crate::cut::MARK)
 }
 
-// the practice maps and cuts made here, by md5, read once for checking many plays
-pub(crate) fn made_here(b: &Bridge) -> std::collections::HashSet<String> {
-    list_sync(b).into_iter().map(|p| p.md5).chain(crate::cut::list(b)).collect()
+// the practice maps and cuts made here, by md5, read once for checking many plays. A practice map with
+// its title and version, a cut's aren't kept
+pub(crate) fn made_here(b: &Bridge) -> std::collections::HashMap<String, Option<(String, String)>> {
+    let cuts = crate::cut::list(b).into_iter().map(|md5| (md5, None));
+    cuts.chain(list_sync(b).into_iter().map(|p| (p.md5, Some((p.title, p.version))))).collect()
 }
 
 pub(crate) async fn make(b: &Arc<Bridge>, id: &str, o: Options) -> (u16, Value) {
