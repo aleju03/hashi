@@ -11,6 +11,8 @@ use tokio::process::Command;
 use crate::{game, log, Bridge};
 
 const RETRY_BLOCKED: Duration = Duration::from_secs(5);
+// a game that's starting or changing screens can't be read for a moment either
+const UNREAD_FOR: Duration = Duration::from_secs(10);
 
 const NAME: &str = if cfg!(windows) { "hashi-reader.exe" } else { "hashi-reader" };
 
@@ -54,6 +56,7 @@ pub(crate) fn start(b: &Arc<Bridge>) {
     b.spawn(async move {
         let b = b2;
         let mut warned = false;
+        let mut osu_log = OsuLog::default();
         loop {
             let Some(exe) = reader_exe(&b.env.data_dir) else {
                 if !warned {
@@ -81,6 +84,9 @@ pub(crate) fn start(b: &Arc<Bridge>) {
                         let mut lines = BufReader::new(out).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
                             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                            if let Some(line) = osu_log.next(&msg, Instant::now()) {
+                                log!("{line}");
+                            }
                             // a capability only counts from a program's start, so a fresh one picks up
                             // the fix as soon as it's run
                             if !on_line(&b, &exe, msg) {
@@ -103,7 +109,46 @@ pub(crate) fn start(b: &Arc<Bridge>) {
     });
 }
 
-// { phase, reason, pid, frame }. true while linux keeps it out
+// a line for the log whenever it changes: which osu! is read, or why it can't be
+#[derive(Default)]
+struct OsuLog {
+    said: Option<String>,
+    unread_since: Option<Instant>,
+}
+
+impl OsuLog {
+    fn next(&mut self, msg: &Value, now: Instant) -> Option<String> {
+        msg.get("phase")?;
+        let s = |k: &str| msg.get(k).and_then(Value::as_str);
+        let game = format!("osu!{} {}", s("client").unwrap_or(""), s("version").unwrap_or(""));
+        let game = game.trim_end();
+        let line = if msg.get("frame").is_some_and(Value::is_object) {
+            self.unread_since = None;
+            format!("reading {game}")
+        } else {
+            match s("reason")? {
+                "process-not-found" => {
+                    *self = Self::default();
+                    return None;
+                }
+                // logged with its fix
+                "access-denied" => return None,
+                why => {
+                    if now.duration_since(*self.unread_since.get_or_insert(now)) < UNREAD_FOR {
+                        return None;
+                    }
+                    format!("{game} is open but can't be read ({why})")
+                }
+            }
+        };
+        (self.said.as_ref() != Some(&line)).then(|| {
+            self.said = Some(line.clone());
+            line
+        })
+    }
+}
+
+// { phase, reason, pid, client, version, frame }. true while linux keeps it out
 fn on_line(b: &Arc<Bridge>, exe: &Path, msg: Value) -> bool {
     if let Some(keys) = msg.get("keys") {
         crate::live::on_keys(b, keys);
@@ -135,6 +180,7 @@ fn shell_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_copy_is_kept_while_the_same_and_replaced_when_not() {
@@ -154,6 +200,26 @@ mod tests {
         copied_out(&bundled, &data).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"two");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_says_what_is_read_or_why_not() {
+        let mut log = OsuLog::default();
+        let start = Instant::now();
+        let mut at = |secs: u64, msg: Value| log.next(&msg, start + Duration::from_secs(secs));
+        let version = "2026.1223.1-lazer";
+        let unread = || json!({ "phase": "attaching", "reason": format!("lazer-offsets-missing:{version}"), "client": "lazer", "version": version, "frame": null });
+        let read = || json!({ "phase": "healthy", "reason": null, "client": "lazer", "version": version, "frame": {} });
+        assert_eq!(at(0, unread()), None, "it may only be starting");
+        assert_eq!(at(5, json!({ "phase": "scanning", "reason": null, "client": "lazer", "version": version, "frame": null })), None);
+        assert_eq!(at(11, unread()).as_deref(), Some("osu!lazer 2026.1223.1-lazer is open but can't be read (lazer-offsets-missing:2026.1223.1-lazer)"));
+        assert_eq!(at(12, unread()), None, "said once");
+        assert_eq!(at(13, read()).as_deref(), Some("reading osu!lazer 2026.1223.1-lazer"));
+        assert_eq!(at(14, json!({ "keys": {} })), None);
+        assert_eq!(at(15, unread()), None, "a moment without a frame isn't worth a line");
+        assert_eq!(at(16, read()), None);
+        assert_eq!(at(17, json!({ "phase": "waiting", "reason": "process-not-found", "frame": null })), None);
+        assert_eq!(at(18, json!({ "phase": "healthy", "client": "stable", "version": null, "frame": {} })).as_deref(), Some("reading osu!stable"));
     }
 
     #[test]

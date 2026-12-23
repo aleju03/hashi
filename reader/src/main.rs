@@ -1,5 +1,5 @@
 // the reader as a program of its own, which Hashi runs. it prints a JSON line each time what osu!
-// shows changes, and one a second while nothing does: { phase, reason, pid, frame }, frame in the
+// shows changes, and one a second while nothing does: { phase, reason, pid, client, version, frame }, frame in the
 // shape tosu's websocket sent. the play's key presses go on lines of their own, { keys: { reset,
 // frames: [[time, keys], ...] } }, reset when they start over. it leaves once its stdin closes. on linux only this file needs
 // cap_sys_ptrace, not the app with its webview
@@ -57,7 +57,7 @@ fn main() {
             _ => None,
         };
         let ett = etterna.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "frame": frame, "etterna": ett }).to_string();
+        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "client": state.client, "version": state.version, "frame": frame, "etterna": ett }).to_string();
         let keys = presses.drain();
         let keys = (keys.reset || !keys.frames.is_empty()).then(|| {
             let frames: Vec<_> = keys.frames.iter().map(|f| json!([f.time, f.keys])).collect();

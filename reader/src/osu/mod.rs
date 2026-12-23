@@ -158,6 +158,8 @@ pub struct ReaderState {
     pub pid: Option<u32>,
     pub image_path: Option<String>,
     pub client: Option<String>,
+    // lazer's own, known before it's read, so also when it can't be
+    pub version: Option<String>,
     pub anchors: Option<AnchorAddrs>,
     pub scan_ms: Option<u128>,
     pub phase: String,
@@ -182,6 +184,7 @@ impl Default for ReaderState {
             pid: None,
             image_path: None,
             client: None,
+            version: None,
             anchors: None,
             scan_ms: None,
             phase: String::new(),

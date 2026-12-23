@@ -181,6 +181,11 @@ pub fn detected_lazer_storage_root() -> Option<PathBuf> {
     })
 }
 
+pub fn version_of(image_path: &Path) -> Option<String> {
+    let env = TargetEnv { exe_dir: image_path.parent()?.to_path_buf(), ..Default::default() };
+    Some(target_from_files(&RealFiles, &env).lazer_version).filter(|v| !v.is_empty())
+}
+
 pub fn target_from_files(files: &dyn TableFiles, env: &TargetEnv) -> TargetInfo {
     let lazer_version = files
         .read(&env.exe_dir.join("sq.version"))

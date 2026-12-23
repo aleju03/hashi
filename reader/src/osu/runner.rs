@@ -193,6 +193,7 @@ pub fn run(
             if retry_due {
                 let target = attached.as_ref().expect("attached");
                 let client = target.client().unwrap_or(Client::Stable);
+                reader.inner.lock().unwrap().version = (client == Client::Lazer).then(|| lazer::version_of(&target.image_path)).flatten();
                 if client == Client::Lazer {
                     match lazer::attach(
                         target,
