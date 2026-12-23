@@ -114,6 +114,8 @@ main {
 
 button {
   font: inherit;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .defs {
