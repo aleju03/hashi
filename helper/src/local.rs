@@ -33,6 +33,7 @@ pub(crate) struct Local {
     plays: HashMap<String, Saved>,
     job: Option<Job>,
     jobs: u64,
+    scans: u64,
     known: Option<Known>,
 }
 
@@ -109,6 +110,9 @@ async fn save_known(b: &Arc<Bridge>) {
 struct Job {
     #[serde(skip)]
     number: u64,
+    // tells whose steps are in STEPS
+    #[serde(default)]
+    id: String,
     account: Binding,
     plays: Vec<Saved>,
     // (play, submission id) whose files the site has, without a result yet
@@ -128,6 +132,93 @@ struct Job {
     over: bool,
     #[serde(skip)]
     wait_until: i64,
+    // on disk whole, and what happened since that isn't there yet
+    #[serde(skip)]
+    kept: bool,
+    #[serde(skip)]
+    steps: Vec<Step>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+enum Step {
+    Sent(String, String),
+    Again(String),
+    Held(String),
+    Over(String, String, Option<String>),
+    Paused(bool),
+    Stopped,
+}
+
+impl Job {
+    fn take(&mut self, step: Step) {
+        self.apply(step.clone());
+        self.steps.push(step);
+    }
+
+    // the same steps can come twice, if it closed between writing the whole job and starting them over
+    fn apply(&mut self, step: Step) {
+        match step {
+            Step::Sent(id, submission) => {
+                self.sent.retain(|(x, _)| *x != id);
+                self.sent.push((id, submission));
+            }
+            Step::Again(id) => self.sent.retain(|(x, _)| *x != id),
+            Step::Held(id) => {
+                if let Some(at) = self.sent.iter().position(|(x, _)| *x == id) {
+                    let play = self.sent.remove(at);
+                    self.held.push(play);
+                }
+            }
+            Step::Over(id, result, message) => {
+                self.sent.retain(|(x, _)| *x != id);
+                self.held.retain(|(x, _)| *x != id);
+                self.results.push((id, result, message));
+            }
+            Step::Paused(paused) => self.paused = paused,
+            Step::Stopped => self.stopped = true,
+        }
+    }
+
+    // the ones from before it was closed
+    fn replay(&mut self, steps: Vec<Step>) {
+        let mut over: HashSet<String> = self.results.iter().map(|(id, ..)| id.clone()).collect();
+        // where each one ended up, as going through them one by one takes too long with many
+        let mut on_site: HashMap<String, (String, bool)> = HashMap::new();
+        let mut order = vec![];
+        for (list, held) in [(&mut self.sent, false), (&mut self.held, true)] {
+            for (id, submission) in std::mem::take(list) {
+                order.push(id.clone());
+                on_site.insert(id, (submission, held));
+            }
+        }
+        for step in steps {
+            match step {
+                Step::Sent(id, submission) if !over.contains(&id) => {
+                    order.push(id.clone());
+                    on_site.insert(id, (submission, false));
+                }
+                Step::Again(id) => drop(on_site.remove(&id)),
+                Step::Held(id) => {
+                    if let Some(x) = on_site.get_mut(&id) {
+                        x.1 = true;
+                    }
+                }
+                Step::Over(id, result, message) => {
+                    on_site.remove(&id);
+                    if over.insert(id.clone()) {
+                        self.results.push((id, result, message));
+                    }
+                }
+                Step::Paused(_) | Step::Stopped => self.apply(step),
+                Step::Sent(..) => {}
+            }
+        }
+        for id in order {
+            if let Some((submission, held)) = on_site.remove(&id) {
+                (if held { &mut self.held } else { &mut self.sent }).push((id, submission));
+            }
+        }
+    }
 }
 
 impl Local {
@@ -231,7 +322,11 @@ impl Saved {
 }
 
 pub(crate) async fn cover(b: &Arc<Bridge>, id: &str) -> Option<PathBuf> {
-    let (chart, cover) = b.st().local.plays.get(id).map(|p| (p.chart.clone(), p.cover.clone()))?;
+    let (chart, cover) = {
+        let s = b.st();
+        let p = s.local.plays.get(id).or_else(|| s.local.job.as_ref()?.plays.iter().find(|p| p.id == id))?;
+        (p.chart.clone(), p.cover.clone())
+    };
     match cover {
         Some(file) => Some(file).filter(|f| f.is_file()),
         None => replays::chart_cover(b, &chart?).await,
@@ -586,7 +681,23 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
     let list: Vec<Value> = plays.iter().map(Saved::public).collect();
     let mut s = b.st();
     s.local.plays = plays.into_iter().map(|p| (p.id.clone(), p)).collect();
+    s.local.scans += 1;
+    let (b2, scan) = (b.clone(), s.local.scans);
+    b.spawn(async move { forget_found(&b2, scan).await });
     Ok(json!({ "plays": list, "found": s.local.found, "unread": s.local.unread, "known": known }))
+}
+
+// nobody can pick from them once the window is closed
+async fn forget_found(b: &Arc<Bridge>, scan: u64) {
+    let mut alone = 0;
+    while alone < 2 {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        alone = if b.events.receiver_count() == 0 { alone + 1 } else { 0 };
+        if b.st().local.scans != scan {
+            return;
+        }
+    }
+    b.st().local.plays = HashMap::new();
 }
 
 // lazer's files, where its database is there too: an old install can leave the folder behind
@@ -800,24 +911,77 @@ pub(crate) fn status(b: &Arc<Bridge>, since: usize, plays: bool) -> Value {
     json!({ "scanning": s.local.scanning, "doing": s.local.doing, "checked": checked, "found": s.local.found, "job": job })
 }
 
+// the job whole, once, as with many plays it's tens of MB
 const FILE: &str = "local-plays.json";
+// what happened since, a line each: the job's id, then its steps
+const STEPS: &str = "local-plays.log";
 
 pub(crate) async fn save(b: &Arc<Bridge>) {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
-    let file = b.env.data_dir.join(FILE);
-    let job = b.st().local.job.as_ref().and_then(|j| serde_json::to_value(j).ok());
-    match job {
-        Some(job) => {
-            if let Err(e) = crate::write_json_file(&file, &job).await {
-                log!("local plays: save failed: {e}");
-            }
+    let (file, log) = (b.env.data_dir.join(FILE), b.env.data_dir.join(STEPS));
+    enum Keep {
+        Nothing,
+        Whole(u64, String, Vec<u8>),
+        More(u64, Vec<Step>),
+    }
+    let keep = match &mut b.st().local.job {
+        None => Keep::Nothing,
+        Some(j) if j.kept => Keep::More(j.number, std::mem::take(&mut j.steps)),
+        Some(j) => {
+            j.id = uuid::Uuid::new_v4().to_string();
+            j.steps.clear();
+            j.kept = true;
+            Keep::Whole(j.number, j.id.clone(), serde_json::to_vec(j).unwrap_or_default())
         }
-        None => {
+    };
+    let lines = |steps: &[Step]| steps.iter().filter_map(|x| serde_json::to_string(x).ok()).fold(String::new(), |out, x| out + &x + "\n");
+    let (number, written) = match keep {
+        Keep::Nothing => {
             let _ = tokio::fs::remove_file(&file).await;
+            let _ = tokio::fs::remove_file(&log).await;
+            (0, Ok(()))
+        }
+        Keep::Whole(number, id, bytes) => (number, match crate::write_file(&file, &bytes).await {
+            Ok(()) => crate::write_file(&log, format!("{id}\n").as_bytes()).await,
+            Err(e) => Err(e),
+        }),
+        Keep::More(_, steps) if steps.is_empty() => (0, Ok(())),
+        Keep::More(number, steps) => (number, add_to(&log, &lines(&steps)).await),
+    };
+    if let Err(e) = written {
+        log!("local plays: save failed: {e}");
+        // whole again next time
+        if let Some(j) = b.st().local.job.as_mut().filter(|j| j.number == number) {
+            j.kept = false;
         }
     }
     save_known(b).await;
+}
+
+async fn add_to(file: &Path, text: &str) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut f = tokio::fs::OpenOptions::new().append(true).open(file).await?;
+    f.write_all(text.as_bytes()).await?;
+    f.flush().await
+}
+
+async fn read_job(b: &Arc<Bridge>) -> Option<Job> {
+    let bytes = tokio::fs::read(b.env.data_dir.join(FILE)).await.ok()?;
+    let mut job: Job = match serde_json::from_slice(&bytes) {
+        Ok(job) => job,
+        Err(e) => {
+            log!("local plays: can't read what was being sent ({e})");
+            return None;
+        }
+    };
+    let text = tokio::fs::read_to_string(b.env.data_dir.join(STEPS)).await.unwrap_or_default();
+    let mut lines = text.lines();
+    if !job.id.is_empty() && lines.next() == Some(job.id.as_str()) {
+        // up to one cut short by a crash
+        job.replay(lines.map_while(|l| serde_json::from_str(l).ok()).collect());
+    }
+    Some(job)
 }
 
 // only plays the last scan found and had nothing against
@@ -834,7 +998,24 @@ pub(crate) fn send(b: &Arc<Bridge>, ids: Vec<String>) -> bool {
         return false;
     }
     log!("local plays: sending {}", plays.len());
-    let job = Job { number: 0, account, plays, sent: vec![], held: vec![], results: vec![], blobs: vec![], paused: false, stopped: false, over: false, wait_until: 0 };
+    let job = Job {
+        number: 0,
+        id: String::new(),
+        account,
+        plays,
+        sent: vec![],
+        held: vec![],
+        results: vec![],
+        blobs: vec![],
+        paused: false,
+        stopped: false,
+        over: false,
+        wait_until: 0,
+        kept: false,
+        steps: vec![],
+    };
+    // the job has its own
+    s.local.plays = HashMap::new();
     start(b, &mut s.local, job);
     true
 }
@@ -850,11 +1031,7 @@ fn start(b: &Arc<Bridge>, local: &mut Local, mut job: Job) {
 
 // goes on with what was being sent when it closed
 pub(crate) async fn resume(b: &Arc<Bridge>) {
-    let Some(saved) = crate::read_json_file(&b.env.data_dir.join(FILE)).await else { return };
-    let job: Job = match serde_json::from_value(saved) {
-        Ok(job) => job,
-        Err(e) => return log!("local plays: can't read what was being sent ({e})"),
-    };
+    let Some(job) = read_job(b).await else { return };
     log!("local plays: going on, {} of {} sent, {} with a result", job.sent.len() + job.held.len() + job.results.len(), job.plays.len(), job.results.len());
     load_known(b, &job.account).await;
     start(b, &mut b.st().local, job);
@@ -869,9 +1046,9 @@ pub(crate) fn steer(b: &Arc<Bridge>, what: &str) -> bool {
         } else {
             let Some(j) = s.local.job.as_mut().filter(|j| !j.over) else { return false };
             match what {
-                "pause" => j.paused = true,
-                "resume" => j.paused = false,
-                "stop" => j.stopped = true,
+                "pause" => j.take(Step::Paused(true)),
+                "resume" => j.take(Step::Paused(false)),
+                "stop" => j.take(Step::Stopped),
                 _ => return false,
             }
             log!("local plays: {what}");
@@ -1091,7 +1268,7 @@ async fn ask_all(b: &Arc<Bridge>, sent: &[(String, String)]) -> Option<(Vec<(Str
 // the site lost its files
 fn send_again(b: &Arc<Bridge>, left: &mut VecDeque<String>, id: String) {
     if let Some(j) = &mut b.st().local.job {
-        j.sent.retain(|(x, _)| *x != id);
+        j.take(Step::Again(id.clone()));
     }
     left.push_front(id);
 }
@@ -1137,10 +1314,7 @@ async fn upload(b: &Arc<Bridge>, number: u64, p: &Saved) -> Uploaded {
 
 fn hold(b: &Arc<Bridge>, id: &str) {
     if let Some(j) = &mut b.st().local.job {
-        if let Some(at) = j.sent.iter().position(|(x, _)| x == id) {
-            let play = j.sent.remove(at);
-            j.held.push(play);
-        }
+        j.take(Step::Held(id.into()));
     }
 }
 
@@ -1150,9 +1324,7 @@ fn finish(b: &Arc<Bridge>, number: u64, p: &Saved, (result, message): End) {
         s.boards.forget(&p.md5);
     }
     let Some(j) = s.local.job.as_mut().filter(|j| j.number == number) else { return };
-    j.sent.retain(|(id, _)| *id != p.id);
-    j.held.retain(|(id, _)| *id != p.id);
-    j.results.push((p.id.clone(), result.into(), message));
+    j.take(Step::Over(p.id.clone(), result.into(), message));
     // now on the site, counted or not
     if matches!(result, "sent" | "already" | "review") {
         let account = j.account.clone();
@@ -1320,7 +1492,7 @@ async fn run(b: &Arc<Bridge>, number: u64) {
                         match up {
                             Uploaded::Sent(submission) => {
                                 if let Some(j) = b.st().local.job.as_mut().filter(|j| j.number == number) {
-                                    j.sent.push((id, submission));
+                                    j.take(Step::Sent(id, submission));
                                 }
                             }
                             Uploaded::Over(end) => finish(b, number, &plays[&id], end),
@@ -1678,7 +1850,9 @@ mod tests {
         assert_eq!(kept.metadata().unwrap().len(), 8 + 3 * 8, "the two, and the copy's file");
 
         let ids = || found.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let searched = b.st().local.plays.clone();
         assert!(send(&b, ids()));
+        assert!(b.st().local.plays.is_empty(), "not kept twice");
         assert!(!send(&b, ids()), "one at a time");
         until("all sent", || !b.st().local.busy()).await;
         let now = status(&b, 0, false);
@@ -1713,13 +1887,18 @@ mod tests {
         }
         b.st().caps.as_mut().unwrap()["local_import"]["status_max_items"] = json!(2);
         b.st().caps.as_mut().unwrap()["local_import"]["status_poll_seconds"] = json!(1);
+        b.st().local.plays = searched.clone();
         assert!(send(&b, ids()));
         until("some sent", || b.st().local.job.as_ref().unwrap().sent.len() >= 2).await;
         assert!(steer(&b, "pause"));
         until("settled", || b.st().local.job.as_ref().unwrap().sent.len() == site.lock().unwrap().reserved.len()).await;
         save(&b).await;
+        // cut short by a crash
+        add_to(&dir.join(STEPS), "{\"Sent\":[\"half").await.unwrap();
+        let read = read_job(&b).await.unwrap();
         let before = b.st().local.job.take().unwrap();
         assert!(before.results.is_empty());
+        assert_eq!((&read.sent, read.paused, read.plays.len()), (&before.sent, true, before.plays.len()));
         // two pages of two in a row, with the first two plays the last to get their results
         b.st().caps.as_mut().unwrap()["local_import"]["checks_per_minute"] = json!(240);
         {
@@ -1745,6 +1924,7 @@ mod tests {
 
         // paused: nothing more goes. stopped: what wasn't sent is still the player's to send
         assert!(steer(&b, "seen"));
+        b.st().local.plays = searched.clone();
         assert!(send(&b, ids()));
         assert!(steer(&b, "pause"));
         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1758,6 +1938,38 @@ mod tests {
         server.abort();
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn steps_gone_through_again() {
+        let job = || Job {
+            number: 0, id: String::new(), account: serde_json::from_value(json!({})).unwrap(), plays: vec![], sent: vec![], held: vec![], results: vec![],
+            blobs: vec![], paused: false, stopped: false, over: false, wait_until: 0, kept: true, steps: vec![],
+        };
+        let text = |x: &str| x.to_string();
+        let mut now = job();
+        for id in ["a", "b", "c", "d", "e"] {
+            now.take(Step::Sent(text(id), text("1")));
+        }
+        now.take(Step::Again(text("b")));
+        now.take(Step::Over(text("a"), text("sent"), None));
+        now.take(Step::Held(text("c")));
+        now.take(Step::Sent(text("b"), text("2")));
+        now.take(Step::Held(text("e")));
+        now.take(Step::Over(text("e"), text("sent"), None));
+        now.take(Step::Paused(true));
+        let whole = |j: &Job| {
+            let mut sent = j.sent.clone();
+            sent.sort();
+            (sent, j.held.clone(), j.results.clone(), j.paused, j.stopped)
+        };
+        let steps = now.steps.clone();
+        let mut again = job();
+        again.replay(steps.clone());
+        assert_eq!(whole(&again), whole(&now));
+        // over a job that has them already
+        again.replay(steps);
+        assert_eq!(whole(&again), whole(&now));
     }
 
     #[test]
