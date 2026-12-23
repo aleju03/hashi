@@ -73,9 +73,17 @@ pub fn run(args: &[String]) {
     let bridge = match rt.block_on(mania_bridge::start(opts)) {
         Ok(b) => b,
         Err(e) => {
+            // two opened at once, or one that was too busy to answer before
+            if already_running(port, !hidden) {
+                std::process::exit(0);
+            }
             log!("{e}");
             #[cfg(windows)]
-            fatal(&format!("Hashi couldn't start: {e}"));
+            if answers(port) {
+                fatal("Another Hashi is open but isn't responding. End it in Task Manager, then open Hashi again.");
+            } else {
+                fatal(&format!("Hashi couldn't start: {e}"));
+            }
             std::process::exit(1);
         }
     };
@@ -118,6 +126,11 @@ fn fatal(message: &str) {
     unsafe {
         MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
     }
+}
+
+#[cfg(windows)]
+fn answers(port: u16) -> bool {
+    TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok()
 }
 
 // a second launch shows the window of the first one and goes away
