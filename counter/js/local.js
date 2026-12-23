@@ -320,6 +320,9 @@ function localRow(play, note, cls = "", act = null) {
     el("div", { class: "side" }, el("span", { class: "when" }, localDate(play.at)), act));
 }
 
+// what osu! has of the play, under another account
+const localScore = (id) => id && el("a", { class: "link", href: `https://osu.ppy.sh/scores/${id}`, target: "_blank", rel: "noreferrer" }, "Score on osu!");
+
 // kept across redraws, for the caret
 function localSearch(p, key = "q") {
   return (p[`${key}Field`] ??= el("input", {
@@ -538,7 +541,7 @@ function localReview(p) {
   const rows = tab === "left"
     ? left.filter((x) => localFound(p.q, x.play))
     : go.filter((x) => localFound(p.q, x)).map((play) => ({ play }));
-  const row = ({ play, why }) => localRow(play, why && LOCAL_LEFT[why](play), "", (!why || why === "you") && localLeave(p, play));
+  const row = ({ play, why }) => localRow(play, why && LOCAL_LEFT[why](play), "", !why || why === "you" ? localLeave(p, play) : why === "refused" && localScore(play.osu_score));
   const all = (tab === "left" ? rows.filter((x) => x.why === "you") : p.q ? rows : []).map((x) => x.play);
   const groups = Object.keys(LOCAL_LEFT_GROUPS).map((why) => [why, left.filter((x) => x.why === why).length]).filter(([, n]) => n);
   return [
@@ -586,7 +589,10 @@ function localSending() {
   const rows = [...job.plays.values()].filter((x) => tab === "all" || job.results.get(x.id) === tab);
   const row = (play) => {
     const result = job.results.get(play.id);
-    return localRow(play, tab !== "all" && (job.notes.get(play.id) ?? LOCAL_RESULTS[result]), result, tab === "all" && el("span", { class: "mark" }, LOCAL_MARKS[result]));
+    if (tab === "all") return localRow(play, null, result, el("span", { class: "mark" }, LOCAL_MARKS[result]));
+    // a blocked one's note is the score that has it
+    const note = job.notes.get(play.id);
+    return result === "taken" ? localRow(play, LOCAL_RESULTS.taken, result, localScore(note)) : localRow(play, note ?? LOCAL_RESULTS[result], result);
   };
   const profile = job.over && snapshot.connection.username && `${snapshot.connection.origin}/player/${encodeURIComponent(snapshot.connection.username)}`;
   const fact = (key, label, cls) => (!job.over || count[key] > 0) && localFact(label, localCount(count[key]), count[key] ? cls : "");

@@ -134,7 +134,7 @@ fn sort_out(b: &Arc<Bridge>, left: &mut Vec<Ready>, answers: &[Value], out: &mut
                 b.st().local.wait(if code == "too_many_incomplete_submissions" { 30_000 } else { 3_600_000 });
                 (r.id, Uploaded::Later)
             } else {
-                (r.id, Uploaded::Over(end(None, None, code, text("/error/message").map(String::from))))
+                (r.id, Uploaded::Over(end(None, None, code, text("/error/message").map(String::from), osu_score(a))))
             });
             continue;
         };

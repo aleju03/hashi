@@ -116,7 +116,7 @@ struct Job {
     // the ones the site took but doesn't count, which can change once it has gone through the rest
     #[serde(default)]
     held: Vec<(String, String)>,
-    // (play, result, what the site said), in the order they came
+    // (play, result, what the site said), in the order they came. For a taken one, the osu! score that has it
     results: Vec<(String, String, Option<String>)>,
     // the stored files of the ones going up, once for each play that uses them
     #[serde(skip)]
@@ -213,6 +213,9 @@ pub(crate) struct Saved {
     // what the site had against it, once refused
     #[serde(skip)]
     refused: Option<String>,
+    // the osu! score it was refused for
+    #[serde(skip)]
+    osu_score: Option<String>,
 }
 
 impl Saved {
@@ -221,6 +224,7 @@ impl Saved {
             "id": self.id, "client": self.client, "name": self.name, "at": self.at,
             "title": self.title, "artist": self.artist, "version": self.version, "keys": self.keys,
             "mods": self.mods, "rate": self.rate, "accuracy": self.accuracy, "missing": self.missing, "refused": self.refused,
+            "osu_score": self.osu_score,
             "cover": self.cover.is_some() || self.chart.is_some(), "map_id": self.map_id,
         })
     }
@@ -624,6 +628,27 @@ async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
     }
 }
 
+fn checked(p: &mut Saved, a: &Value) {
+    match a.get("status").and_then(Value::as_str) {
+        Some("tracked") => p.missing = Some("tracked"),
+        Some("deleted") => p.missing = Some("deleted"),
+        Some("rejected") if a.pointer("/error/code").and_then(Value::as_str) == Some("not_mania") => p.missing = Some("convert"),
+        Some("rejected") => {
+            p.missing = Some("refused");
+            p.refused = a.pointer("/error/message").and_then(Value::as_str).map(String::from);
+            p.osu_score = osu_score(a);
+        }
+        _ if p.missing == Some("map") && a.get("chart_known") == Some(&Value::Bool(true)) => p.missing = None,
+        _ => {}
+    }
+}
+
+// the score on osu! that has the play already, when the site names one. It ends up in a link
+fn osu_score(answer: &Value) -> Option<String> {
+    let id = answer.pointer("/error/osu_score_id").and_then(Value::as_str)?;
+    (!id.is_empty() && id.len() <= 20 && id.bytes().all(|c| c.is_ascii_digit())).then(|| id.into())
+}
+
 // which ones the site has, or had until the player deleted them, and the maps it has that aren't here
 async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
     let said = |f: Fail| f.message().to_string();
@@ -655,16 +680,7 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
         for a in answer.get("plays").and_then(Value::as_array).into_iter().flatten() {
             let at = a.get("id").and_then(Value::as_str).and_then(|i| i.parse::<usize>().ok());
             let Some(p) = at.and_then(|i| batch.get_mut(i)) else { continue };
-            match a.get("status").and_then(Value::as_str) {
-                Some("tracked") => p.missing = Some("tracked"),
-                Some("deleted") => p.missing = Some("deleted"),
-                Some("rejected") => {
-                    p.missing = Some("refused");
-                    p.refused = a.pointer("/error/message").and_then(Value::as_str).map(String::from);
-                }
-                _ if p.missing == Some("map") && a.get("chart_known") == Some(&Value::Bool(true)) => p.missing = None,
-                _ => {}
-            }
+            checked(p, a);
         }
     }
     log!("local plays: {} checked with the site in {:.1}s", open.len(), started.elapsed().as_secs_f64());
@@ -993,15 +1009,15 @@ fn result(item: &Item) -> Option<End> {
     }
     let field = |k: &str| item.receipt.as_ref().filter(|_| item.phase == "done").and_then(|r| r.get(k)).and_then(Value::as_str);
     let (code, message) = item.error.as_ref().map_or(("", None), |e| (e.code.as_str(), e.message.clone()));
-    Some(end(field("state"), field("review"), code, message))
+    Some(end(field("state"), field("review"), code, message, item.receipt.as_ref().and_then(osu_score)))
 }
 
-fn end(state: Option<&str>, review: Option<&str>, code: &str, message: Option<String>) -> End {
+fn end(state: Option<&str>, review: Option<&str>, code: &str, message: Option<String>, osu_score: Option<String>) -> End {
     match code {
         _ if state == Some("accepted") && review == Some("held") => ("review", None),
         _ if state == Some("accepted") => ("sent", None),
         "duplicate_play" => ("already", None),
-        "replay_on_another_account" => ("taken", None),
+        "replay_on_another_account" => ("taken", osu_score),
         _ => ("failed", message),
     }
 }
@@ -1061,7 +1077,7 @@ async fn ask_all(b: &Arc<Bridge>, sent: &[(String, String)]) -> Option<(Vec<(Str
         match text("/state") {
             Some("awaiting_assets") => again.push(id.clone()),
             state @ Some("accepted" | "rejected" | "expired" | "deleted" | "gone") => {
-                over.push((id.clone(), end(state, text("/review"), text("/error/code").unwrap_or(""), text("/error/message").map(String::from))));
+                over.push((id.clone(), end(state, text("/review"), text("/error/code").unwrap_or(""), text("/error/message").map(String::from), osu_score(r))));
             }
             _ => {}
         }
@@ -1505,7 +1521,7 @@ mod tests {
                             json!({ "state": "accepted", "review": if s.asked_held == 1 { "held" } else { "clear" }, "error": null })
                         }
                         "new" => json!({ "state": "accepted", "review": "clear", "error": null }),
-                        code => json!({ "state": "rejected", "review": null, "error": { "code": code, "message": "Because." } }),
+                        code => json!({ "state": "rejected", "review": null, "error": { "code": code, "message": "Because.", "osu_score_id": "8123136401" } }),
                     };
                     r["submission_id"] = id.clone();
                     r
@@ -1520,7 +1536,7 @@ mod tests {
                 body(match s.fate[&md5_of(&s, &id)] {
                     "held" => json!({ "state": "accepted", "review": "held" }),
                     "new" => json!({ "state": "accepted", "review": "clear" }),
-                    code => json!({ "state": "rejected", "error": { "code": code, "message": "Because." } }),
+                    code => json!({ "state": "rejected", "error": { "code": code, "message": "Because.", "osu_score_id": "8123136401" } }),
                 })
             }));
 
@@ -1648,7 +1664,7 @@ mod tests {
         assert_eq!(results.len(), 5);
         assert_eq!(results["new"].0, "sent");
         assert_eq!(results["duplicate_play"].0, "already");
-        assert_eq!(results["replay_on_another_account"].0, "taken");
+        assert_eq!(results["replay_on_another_account"], (json!("taken"), json!("8123136401")));
         assert_eq!(results["replay_no_frames"], (json!("failed"), json!("Because.")));
         assert_eq!(results[""].0, "review");
         assert_eq!((&now["job"]["over"], &now["job"]["stopped"]), (&json!(true), &json!(false)));
@@ -1710,6 +1726,21 @@ mod tests {
         server.abort();
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn refused_by_the_check() {
+        let after = |error: Value| {
+            let mut p = Saved { missing: Some("map"), ..Default::default() };
+            checked(&mut p, &json!({ "status": "rejected", "chart_known": false, "error": error }));
+            (p.missing, p.refused, p.osu_score)
+        };
+        let taken = |id: Value| after(json!({ "code": "replay_on_another_account", "message": "No.", "osu_score_id": id }));
+        assert_eq!(taken(json!("8123136401")), (Some("refused"), Some("No.".into()), Some("8123136401".into())));
+        for id in [Value::Null, json!(""), json!("1/../2"), json!(5)] {
+            assert_eq!(taken(id), (Some("refused"), Some("No.".into()), None));
+        }
+        assert_eq!(after(json!({ "code": "not_mania", "message": "No." })), (Some("convert"), None, None));
     }
 
     #[tokio::test]
