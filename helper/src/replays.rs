@@ -614,6 +614,33 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+const SMALL_COVER: (u32, u32) = (216, 150);
+// a page of covers would otherwise take every core at once
+static SHRINKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+// for a list of covers: the page is held up by whole backgrounds, each click drew them scaled down again.
+// None for one that can't be read
+pub(crate) async fn small_cover(bytes: bytes::Bytes) -> Option<Vec<u8>> {
+    let _turn = SHRINKING.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || shrink(&bytes)).await.ok()?
+}
+
+fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    let whole = reader.decode().ok()?;
+    let (w, h) = SMALL_COVER;
+    // quickly to about twice the size, then smoothly
+    let fit = (w * 2).max(whole.width() * h * 2 / whole.height().max(1));
+    let near = if whole.width() > fit { whole.thumbnail(fit, u32::MAX) } else { whole };
+    let small = near.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgb8();
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&small).ok()?;
+    Some(out)
+}
+
 fn inside(root: &Path, file: &Path) -> bool {
     match (std::fs::canonicalize(root), std::fs::canonicalize(file)) {
         (Ok(r), Ok(f)) => f.starts_with(&r) && f != r,
@@ -716,6 +743,18 @@ mod tests {
 
     fn file(at: i64) -> Fresh {
         Fresh { name: format!("{MD5}-{at}.osr"), path: None, md5: MD5.into(), at, played_at: None, seen_at: 0 }
+    }
+
+    #[test]
+    fn covers_made_small() {
+        // red sides that are cut off, and a green middle
+        let wide = image::RgbaImage::from_fn(1600, 500, |x, _| image::Rgba(if (400..1200).contains(&x) { [0, 200, 0, 255] } else { [200, 0, 0, 255] }));
+        let mut png = vec![];
+        image::DynamicImage::from(wide).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let small = image::load_from_memory(&super::shrink(&png).unwrap()).unwrap().to_rgb8();
+        assert_eq!(small.dimensions(), super::SMALL_COVER);
+        assert!([(3, 3), (108, 75), (212, 146)].iter().all(|&(x, y)| small.get_pixel(x, y)[1] > 150 && small.get_pixel(x, y)[0] < 60));
+        assert!(super::shrink(b"BM not an image").is_none());
     }
 
     #[test]
