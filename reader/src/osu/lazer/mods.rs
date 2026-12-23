@@ -116,13 +116,12 @@ pub fn read_play_mods(
 /// `ScoreInfo` 位移，可作为兜底。
 pub fn read_results_mods(
     source: &dyn Source,
-    table: &OffsetTable,
+    section: Option<&crate::osu::offsets::ResultsSection>,
     screen_top: u64,
     layout: Option<StringLayout>,
 ) -> Option<Vec<LazerMod>> {
-    let section = table.results()?;
     let layout = layout?;
-    let score_info = read_ptr_field(source, screen_top, section.score_offset)?;
+    let score_info = super::results::score_on(source, section?, screen_top)?;
     let json = find_mods_json(source, layout, score_info, SCOREINFO_SCAN_END)?;
     lazer_mods_from_mods_json(&json)
 }

@@ -463,6 +463,27 @@ impl Lookup<'_, '_> {
     }
 }
 
+const SCORE_INFO: &str = "osu.Game.Scoring.ScoreInfo";
+
+// where a results screen has its score, in a bindable if one's named
+fn results_section(l: &mut Lookup, template: &OffsetTable, screen: &str, bindable: Option<&str>) -> Option<ResultsSection> {
+    Some(ResultsSection {
+        score_offset: l.field(screen, if bindable.is_some() { "score" } else { "Score" })?,
+        score_bindable: match bindable {
+            Some(name) => Some(l.field(name, "value")?),
+            None => None,
+        },
+        statistics_offset: l.field(SCORE_INFO, "<StatisticsJson>k__BackingField"),
+        player_offset: l.field(screen, "<player>k__BackingField"),
+        statistics_dict_offset: l.field(SCORE_INFO, "statistics"),
+        dict_entries_offset: l.field("System.Collections.Generic.Dictionary`2", "_entries"),
+        score_hash: l.field(SCORE_INFO, "<Hash>k__BackingField"),
+        // HitResult's values aren't field offsets, and its members haven't moved in years
+        hit_result_values: template.results.as_ref().map(|r| r.hit_result_values.clone()).unwrap_or_default(),
+        witness: "read from the running game".into(),
+    })
+}
+
 // the table the rest of the reader uses, filled from the game: the template (the bundled table)
 // gives which fields to look for and the parts that aren't field offsets
 pub fn live_table(
@@ -515,7 +536,6 @@ pub fn live_table(
     const PROCESSOR: &str = "osu.Game.Rulesets.Scoring.ScoreProcessor";
     const HIT_EVENT: &str = "osu.Game.Rulesets.Scoring.HitEvent";
     const SCORE: &str = "osu.Game.Scoring.Score";
-    const SCORE_INFO: &str = "osu.Game.Scoring.ScoreInfo";
     const LIST: &str = "System.Collections.Generic.List`1";
     const RESULTS: &str = "osu.Game.Screens.Ranking.ResultsScreen";
     let score = (|| {
@@ -551,19 +571,8 @@ pub fn live_table(
         })
     })();
 
-    let results = (|| {
-        Some(ResultsSection {
-            score_offset: l.field(RESULTS, "Score")?,
-            statistics_offset: l.field(SCORE_INFO, "<StatisticsJson>k__BackingField"),
-            player_offset: l.field(RESULTS, "<player>k__BackingField"),
-            statistics_dict_offset: l.field(SCORE_INFO, "statistics"),
-            dict_entries_offset: l.field("System.Collections.Generic.Dictionary`2", "_entries"),
-            score_hash: l.field(SCORE_INFO, "<Hash>k__BackingField"),
-            // HitResult's values aren't field offsets, and its members haven't moved in years
-            hit_result_values: template.results.as_ref().map(|r| r.hit_result_values.clone()).unwrap_or_default(),
-            witness: "read from the running game".into(),
-        })
-    })();
+    let results = results_section(&mut l, template, RESULTS, None);
+    let results_v2 = results_section(&mut l, template, super::fields::RESULTS_V2, Some("osu.Framework.Bindables.Bindable`1"));
 
     let speed = &[("speed_change", "<SpeedChange>k__BackingField")][..];
     let speed_pitch = &[("speed_change", "<SpeedChange>k__BackingField"), ("adjust_pitch", "<AdjustPitch>k__BackingField")][..];
@@ -622,6 +631,7 @@ pub fn live_table(
             types,
             runtime,
             results,
+            results_v2,
             mods,
             score,
             verified_build: format!("osu!lazer {lazer_version} / .NET {runtime_version} / {arch} / read from the running game"),

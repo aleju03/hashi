@@ -48,6 +48,9 @@ pub struct OffsetTable {
     /// 结算屏 → `ScoreInfo` 的字段位移（读侧只在 `state.name == resultScreen` 用）。
     #[serde(default)]
     pub results: Option<ResultsSection>,
+    // lazer's new results screen, a type of its own
+    #[serde(default)]
+    pub results_v2: Option<ResultsSection>,
     /// `SelectedMods` 的 mod 对象 → 模组自定义设置（倍速 / DA 的 OD、HP）。
     #[serde(default)]
     pub mods: Option<ModsSection>,
@@ -67,6 +70,9 @@ pub struct OffsetTable {
 pub struct ResultsSection {
     /// 结算屏对象上指向 `osu.Game.Scoring.ScoreInfo` 的字段位移（`ResultsScreen.Score`）。
     pub score_offset: i64,
+    // the new results screen has a Bindable there, the score is its value
+    #[serde(default)]
+    pub score_bindable: Option<i64>,
     /// `ScoreInfo` 对象上指向 `<StatisticsJson>k__BackingField`（`System.String`）的位移。
     ///
     /// 可选：它只在**入库过**的成绩上有非空内容；`live` 在结算屏定位它靠"两段相邻的判定
@@ -112,6 +118,7 @@ impl ResultsSection {
         let has_hits_source = self.statistics_offset.is_some()
             || (self.statistics_dict_offset.is_some() && self.dict_entries_offset.is_some());
         in_range(self.score_offset)
+            && self.score_bindable.is_none_or(in_range)
             && has_hits_source
             && self.player_offset.is_none_or(in_range)
             && self.statistics_offset.is_none_or(in_range)
@@ -478,6 +485,10 @@ impl OffsetTable {
     /// `results` 段（位移越界/未对齐 ⇒ `None`，读侧按"表里没有结算段"降级）。
     pub fn results(&self) -> Option<&ResultsSection> {
         self.results.as_ref().filter(|section| section.usable())
+    }
+
+    pub fn results_v2(&self) -> Option<&ResultsSection> {
+        self.results_v2.as_ref().filter(|section| section.usable())
     }
 
     /// `mods` 段（位移越界/未对齐 ⇒ `None`，读侧回落到旧倍速启发式）。

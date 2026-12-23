@@ -72,12 +72,13 @@ impl ResultsRead {
 pub fn read_results(
     source: &dyn Source,
     table: &OffsetTable,
+    section: Option<&ResultsSection>,
     screen: u64,
     layout: Option<StringLayout>,
     modules: &[(u64, String)],
 ) -> ResultsRead {
     let mut read = ResultsRead::default();
-    let Some(results) = table.results() else {
+    let Some(results) = section else {
         read.gap("offsets-missing-results-section");
         return read;
     };
@@ -109,7 +110,7 @@ pub fn read_results(
         read.gap("string-layout");
         return read;
     };
-    let Some(score) = read_ptr_field(source, screen, results.score_offset) else {
+    let Some(score) = score_on(source, results, screen) else {
         read.gap("read-Score");
         return read;
     };
@@ -151,6 +152,15 @@ pub fn read_results(
         None => read.gap(&format!("{json_reason}+statistics-dict-unreadable")),
     }
     read
+}
+
+// the results screen's ScoreInfo
+pub fn score_on(source: &dyn Source, results: &ResultsSection, screen: u64) -> Option<u64> {
+    let held = read_ptr_field(source, screen, results.score_offset)?;
+    match results.score_bindable {
+        Some(value) => read_ptr_field(source, held, value),
+        None => Some(held),
+    }
 }
 
 /// `StatisticsJson` → 载荷六键。
@@ -306,6 +316,20 @@ mod tests {
         assert_eq!(hits.n100, 0, "字符串形式的数字不算计数");
     }
 
+    #[test]
+    fn the_new_screen_keeps_its_score_in_a_bindable() {
+        const BASE: u64 = 0x1000_0000;
+        let (screen, bindable, score) = (BASE + 0x100, BASE + 0x400, BASE + 0x800);
+        let mut image = vec![0u8; 0x1000];
+        put_q(&mut image, BASE, screen + 0x30, bindable);
+        put_q(&mut image, BASE, bindable + 0x18, score);
+        let memory = Mem { base: BASE, bytes: image };
+        let old = dict_results();
+        let new = ResultsSection { score_bindable: Some(0x18), ..old.clone() };
+        assert_eq!(score_on(&memory, &new, screen), Some(score));
+        assert_eq!(score_on(&memory, &old, screen), Some(bindable));
+    }
+
     // ---- 判定字典（活成绩） ----
 
     struct Mem {
@@ -348,6 +372,7 @@ mod tests {
         }
         ResultsSection {
             score_offset: 0x30,
+            score_bindable: None,
             statistics_offset: Some(0x58),
             player_offset: None,
             statistics_dict_offset: Some(0x80),

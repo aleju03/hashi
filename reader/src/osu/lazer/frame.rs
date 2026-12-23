@@ -53,9 +53,9 @@ pub fn prove_object(
     }
 
     let previous = proof.session_vtable();
-    let resolution = resolve_game_base(source, modules, anchors, SITE_DELTAS);
-    log_resolution(&resolution);
-    let Some(candidate) = resolution.accepted() else {
+    let resolution = resolve_game_base(source, modules, anchors);
+    log_resolution(resolution.as_ref(), anchors);
+    let Some(candidate) = resolution else {
         eprintln!(
             "[osu] lazer: L1 re-identification failed — no GameBase candidate for {} anchor(s) \
              (signature-miss:{ANCHOR_KEY})",
@@ -63,15 +63,11 @@ pub fn prove_object(
         );
         return Err(Reason::SignatureMiss(ANCHOR_KEY));
     };
-    let (new_base, new_vtable) = (
-        candidate.game_base.unwrap_or(0),
-        candidate.method_table.unwrap_or(0),
-    );
+    let (new_base, new_vtable) = (candidate.game_base, candidate.method_table);
     proof.adopt(new_vtable);
     eprintln!(
-        "[osu] lazer: L1 re-identified object — gameBase=0x{new_base:016X} delta={:#x} \
+        "[osu] lazer: L1 re-identified object — gameBase=0x{new_base:016X} \
          [gameBase]=0x{new_vtable:016X} (table={})",
-        candidate.delta,
         table.key()
     );
     Ok((
@@ -265,12 +261,16 @@ pub fn read_frame(input: FrameInput<'_>) -> Result<LazerFrame, Reason> {
     }
 
     // ⑥ 屏幕栈
+    let mut results_section = table.results();
     match read_screen_state(source, table, game_base, &resolved, &mut chain, modules) {
         ScreenOutcome::Mapped(state) => {
             snapshot.state_number = Some(state.number);
             snapshot.state_name = Some(state.name.clone());
             // 回放：当前屏幕是 ReplayPlayer（状态名同为 play，只能靠类型名区分）。
             snapshot.replay = state.type_name.contains("ReplayPlayer");
+            if state.type_name == RESULTS_V2 {
+                results_section = table.results_v2();
+            }
         }
         ScreenOutcome::Unmapped(type_name) => {
             snapshot.state_name = Some(String::new());
@@ -296,6 +296,7 @@ pub fn read_frame(input: FrameInput<'_>) -> Result<LazerFrame, Reason> {
         let read = results::read_results(
             source,
             table,
+            results_section,
             chain.screen_top.unwrap_or(0),
             layout,
             modules,
@@ -371,7 +372,7 @@ pub fn read_frame(input: FrameInput<'_>) -> Result<LazerFrame, Reason> {
     // `Player.Score` 是 `LegacyDatabasedScore` 子类，play 路径可能扫不到。
     if snapshot.state_name.as_deref() == Some("resultScreen") {
         if let Some(screen_top) = chain.screen_top {
-            if let Some(mods) = super::mods::read_results_mods(source, table, screen_top, layout) {
+            if let Some(mods) = super::mods::read_results_mods(source, results_section, screen_top, layout) {
                 // 只有**非空**的 ScoreInfo.ModsJson 才视为"该成绩自己的 mods"。
                 // 刚打完的活成绩在入库前可能是 `[]`（默认值），此时仍需沿用 play 帧，
                 // 否则会把 DT 签成 NM；历史成绩的 NM 记录则由“离开 play 即清缓存”兜底。
@@ -725,15 +726,15 @@ pub fn attach(
             Vec::new()
         }
     };
-    let found = &mut |hits: &[u64]| resolve_game_base(source, &modules, hits, SITE_DELTAS).accepted().is_some();
+    let found = &mut |hits: &[u64]| resolve_game_base(source, &modules, hits).is_some();
     let (anchors, scan_ms) = scan_markers(target, regions, MARKER_HIT_LIMIT, found)?;
-    let resolution = resolve_game_base(source, &modules, &anchors, SITE_DELTAS);
-    log_resolution(&resolution);
-    if let Some(game_base) = resolution.accepted().and_then(|c| c.game_base) {
-        LAST_FOUND.store(game_base, std::sync::atomic::Ordering::Relaxed);
+    let resolution = resolve_game_base(source, &modules, &anchors);
+    log_resolution(resolution.as_ref(), &anchors);
+    if let Some(found) = &resolution {
+        LAST_FOUND.store(found.game_base, std::sync::atomic::Ordering::Relaxed);
     }
     let prove = |table: &OffsetTable| -> bool {
-        let Some(candidate) = resolution.accepted() else {
+        let Some(candidate) = &resolution else {
             eprintln!(
                 "[osu] lazer offsets: structural proof for {} refused — no GameBase candidate \
                  resolved from {} anchor(s)",
@@ -742,7 +743,7 @@ pub fn attach(
             );
             return false;
         };
-        let game_base = candidate.game_base.unwrap_or(0);
+        let game_base = candidate.game_base;
         match table_probe(source, table, game_base) {
             Ok(detail) => eprintln!(
                 "[osu] lazer offsets: structural proof for {} passed — {detail}",
@@ -774,7 +775,7 @@ pub fn attach(
         }
     };
     // the offsets read from the game itself come first, a bundled table only if that fails
-    let live = resolution.accepted().and_then(|candidate| live_layout(source, &modules, candidate.game_base?, &info));
+    let live = resolution.as_ref().and_then(|found| live_layout(source, &modules, found.game_base, &info));
     let (loaded, live_missing) = match live {
         Some((table, missing)) if prove(&table) => (LoadedTable { table, origin: TableOrigin::Live, path: PathBuf::from("<live>"), mismatch: None }, missing),
         _ => (load_table(&files, env_path.as_deref(), &table_dir, &info, &prove)?, Vec::new()),
@@ -790,7 +791,7 @@ pub fn attach(
             loaded.table.results().is_some()
         ),
     );
-    let Some(candidate) = resolution.accepted() else {
+    let Some(candidate) = &resolution else {
         eprintln!(
             "[osu] lazer: L1 resolution failed — no GameBase candidate for {} anchor(s); \
               detaching (signature-miss:{ANCHOR_KEY})",
@@ -798,8 +799,8 @@ pub fn attach(
         );
         return Err(Reason::SignatureMiss(ANCHOR_KEY));
     };
-    let game_base = candidate.game_base.unwrap_or(0);
-    let vtable = candidate.method_table.unwrap_or(0);
+    let game_base = candidate.game_base;
+    let vtable = candidate.method_table;
     eprintln!("[osu] lazer: {}", vtable_witness_note(&loaded.table, vtable));
     if let Some(runtime) = loaded.table.runtime() {
         eprintln!(
@@ -817,10 +818,8 @@ pub fn attach(
         );
     }
     eprintln!(
-        "[osu] lazer: L1 proof passed (structural) — gameBase=0x{game_base:016X} delta={:#x} \
-         site=0x{:016X} [gameBase]=0x{vtable:016X} anchors={} scan_ms={scan_ms} table={} origin={}",
-        candidate.delta,
-        candidate.site.unwrap_or(0),
+        "[osu] lazer: L1 proof passed (structural) — gameBase=0x{game_base:016X} \
+         [gameBase]=0x{vtable:016X} anchors={} scan_ms={scan_ms} table={} origin={}",
         anchors.len(),
         loaded.table.key(),
         loaded.origin.as_str()
@@ -858,7 +857,7 @@ const LIVE_RETRY_PLAYING: std::time::Duration = std::time::Duration::from_secs(2
 // the next one once that's found
 fn adds(old: &OffsetTable, old_missing: &[String], new: &OffsetTable, new_missing: &[String]) -> bool {
     let parts = |t: &OffsetTable| {
-        [t.types.values().map(|fields| fields.len()).sum(), usize::from(t.score.is_some()), usize::from(t.results.is_some()), usize::from(t.mods.is_some())]
+        [t.types.values().map(|fields| fields.len()).sum(), usize::from(t.score.is_some()), usize::from(t.results.is_some()), usize::from(t.results_v2.is_some()), usize::from(t.mods.is_some())]
     };
     let (had, has) = (parts(old), parts(new));
     had.iter().zip(&has).all(|(had, has)| has >= had) && (has != had || new_missing.len() < old_missing.len())

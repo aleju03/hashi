@@ -1394,7 +1394,7 @@ data: ")));
         assert_eq!(captured(&frames), 2);
     }
 
-    // lazer's results screen v2 isn't one the reader names, quitting at the end skips results
+    // a results screen the reader doesn't name counts too, quitting at the end skips results
     #[tokio::test]
     async fn lazer_plays_quit_past_the_last_note_are_not_captured() {
         let lazer = |state, live| frame("lazer", state, live);

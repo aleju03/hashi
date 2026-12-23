@@ -1,5 +1,5 @@
 use crate::osu::offsets::OffsetTable;
-use super::fields::{DRAW_SIZE_CONTAINER, GAME_BASE_HOPS, GAME_BASE_TYPE, LIVE_TIME_MAX_MS, MAX_RESOLUTION_LINES};
+use super::fields::{DRAW_SIZE_CONTAINER, GAME_BASE_TYPE, LIVE_TIME_MAX_MS, MAX_RESOLUTION_LINES};
 use super::source::{field_addr, read_f64, read_ptr_field, read_u64, Source};
 use super::types::Resolved;
 
@@ -13,183 +13,42 @@ pub fn method_table_plausible(source: &dyn Source, method_table: u64) -> bool {
     plausible_ptr(method_table) && source.read(method_table, 8).is_some()
 }
 
-/// 一次 (anchor, delta) 解析尝试的完整记录。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ResolveAttempt {
-    pub anchor: u64,
-    pub delta: i64,
-    pub site: Option<u64>,
-    pub external_link_opener: Option<u64>,
-    pub api_access: Option<u64>,
-    pub game_base: Option<u64>,
-    pub method_table: Option<u64>,
-    pub resolved: bool,
-    pub candidate: bool,
-    pub verdict: String,
-}
-
-impl ResolveAttempt {
-    pub fn path(&self) -> String {
-        let mut parts: Vec<String> = vec![format!(
-            "site={}",
-            self.site
-                .map(|value| format!("0x{value:016X}"))
-                .unwrap_or_else(|| "<none>".into())
-        )];
-        for (index, (label, _, _)) in GAME_BASE_HOPS.iter().enumerate() {
-            let value = match index {
-                0 => self.external_link_opener,
-                1 => self.api_access,
-                _ => self.game_base,
-            };
-            parts.push(format!(
-                "{label}={}",
-                value
-                    .map(|value| format!("0x{value:016X}"))
-                    .unwrap_or_else(|| "<none>".into())
-            ));
-        }
-        parts.join(" -> ")
-    }
-
-    fn record_hop(&mut self, index: usize, value: u64) {
-        match index {
-            0 => self.external_link_opener = Some(value),
-            1 => self.api_access = Some(value),
-            _ => self.game_base = Some(value),
-        }
-    }
-}
-
-/// 一趟解析的全部尝试 + 去重后的候选。
-#[derive(Clone, Debug, Default)]
+/// where the game object was found, and from which hit
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolution {
-    pub attempts: Vec<ResolveAttempt>,
-    pub candidates: Vec<ResolveAttempt>,
+    pub anchor: u64,
+    pub game_base: u64,
+    pub method_table: u64,
+    pub how: &'static str,
 }
 
-impl Resolution {
-    pub fn accepted(&self) -> Option<&ResolveAttempt> {
-        self.candidates.first()
-    }
-}
-
-pub fn site_from_anchor(anchor: u64, delta: i64) -> Option<u64> {
-    if delta >= 0 {
-        anchor.checked_sub(delta as u64)
-    } else {
-        anchor.checked_add((-delta) as u64)
-    }
-}
-
-pub fn try_site(source: &dyn Source, layout: &mut super::layout::Layout, anchor: u64, delta: i64) -> ResolveAttempt {
-    let mut attempt = ResolveAttempt {
-        anchor,
-        delta,
-        ..ResolveAttempt::default()
-    };
-    let Some(site) = site_from_anchor(anchor, delta) else {
-        attempt.verdict = "anchor-delta underflow".to_string();
-        return attempt;
-    };
-    attempt.site = Some(site);
-
-    let mut current = site;
-    for (index, (label, offset, field)) in GAME_BASE_HOPS.iter().enumerate() {
-        let offset = match field.is_empty() {
-            true => *offset,
-            false => layout.object_offset(current, field).map_or(*offset, |found| found as u64),
-        };
-        let field_address = current.wrapping_add(offset);
-        match read_u64(source, field_address) {
-            Some(value) if plausible_ptr(value) => {
-                attempt.record_hop(index, value);
-                current = value;
-            }
-            Some(value) => {
-                attempt.record_hop(index, value);
-                attempt.verdict =
-                    format!("{label}={value:#x} implausible (read at {field_address:#x})");
-                return attempt;
-            }
-            None => {
-                attempt.verdict = format!(
-                    "{label} unreadable at {field_address:#x} (outside the target's readable regions)"
-                );
-                return attempt;
-            }
-        }
-    }
-    attempt.resolved = true;
-    attempt.game_base = Some(current);
-    match read_u64(source, current) {
-        Some(method_table) if method_table_plausible(source, method_table) => {
-            attempt.method_table = Some(method_table);
-            attempt.candidate = true;
-            attempt.verdict = format!(
-                "candidate: {} hop(s) from site 0x{site:016X}; [gameBase]=0x{method_table:016X} is aligned and readable",
-                GAME_BASE_HOPS.len()
-            );
-        }
-        Some(method_table) => {
-            attempt.method_table = Some(method_table);
-            attempt.verdict = format!(
-                "[gameBase]=0x{method_table:016X} is not a plausible MethodTable (aligned + readable)"
-            );
-        }
-        None => {
-            attempt.verdict = format!("`[gameBase]` unreadable at 0x{current:016X}");
-        }
-    }
-    attempt
-}
-
-pub fn resolve_game_base(source: &dyn Source, modules: &[(u64, String)], anchors: &[u64], deltas: &[i64]) -> Resolution {
+// only an object whose type is the game's: a new lazer moves its fields around, and a pointer read
+// at a distance that was right in the last one is still a pointer, to something else
+pub fn resolve_game_base(source: &dyn Source, modules: &[(u64, String)], anchors: &[u64]) -> Option<Resolution> {
     let mut layout = super::layout::Layout::new(source, modules);
-    let mut resolution = Resolution::default();
-    for anchor in anchors {
-        for delta in deltas {
-            let attempt = try_site(source, &mut layout, *anchor, *delta);
-            if attempt.candidate {
-                let known = resolution
-                    .candidates
-                    .iter()
-                    .any(|candidate| candidate.game_base == attempt.game_base);
-                if !known {
-                    resolution.candidates.push(attempt.clone());
-                }
-            }
-            resolution.attempts.push(attempt);
-        }
-    }
-    if resolution.candidates.is_empty() {
-        if let Some(attempt) = anchors.iter().find_map(|anchor| climb_to_game(source, &mut layout, *anchor)) {
-            resolution.candidates.push(attempt);
-        }
-    }
-    resolution
+    let around = anchors.iter().find_map(|hit| Some((*hit, game_around(&mut layout, *hit)?, "the game object around the marker")));
+    let (anchor, game_base, how) =
+        around.or_else(|| anchors.iter().find_map(|hit| Some((*hit, climb_to_game(&mut layout, *hit)?, "up a container's parents"))))?;
+    let method_table = read_u64(source, game_base).filter(|mt| method_table_plausible(source, *mt))?;
+    Some(Resolution { anchor, game_base, method_table, how })
+}
+
+// the marker is in the game object's own fields
+fn game_around(layout: &mut super::layout::Layout, hit: u64) -> Option<u64> {
+    let start = (1..=MAX_FIELD_BACK / 8).filter_map(|k| (hit & !7).checked_sub(k * 8)).find(|start| layout.is_a(*start, GAME_BASE_TYPE))?;
+    // what was found may be a copy the garbage collector left behind, the api holds the one in use
+    let used = layout.follow(start, "<API>k__BackingField").and_then(|api| layout.follow(api, "game"));
+    Some(used.filter(|game| layout.is_a(*game, GAME_BASE_TYPE)).unwrap_or(start))
 }
 
 // from a container's TargetDrawSize up its parents to the game
-fn climb_to_game(source: &dyn Source, layout: &mut super::layout::Layout, hit: u64) -> Option<ResolveAttempt> {
-    let start = (0..=MAX_FIELD_BACK / 8).map(|k| (hit & !7).checked_sub(k * 8)).find_map(|start| {
-        let start = start.filter(|s| *s < hit)?;
-        (layout.object_offset(start, "TargetDrawSize") == Some((hit - start) as i64) && layout.is_a(start, DRAW_SIZE_CONTAINER)).then_some(start)
+fn climb_to_game(layout: &mut super::layout::Layout, hit: u64) -> Option<u64> {
+    let mut at = (0..=MAX_FIELD_BACK / 8).filter_map(|k| (hit & !7).checked_sub(k * 8)).find(|start| {
+        *start < hit && layout.object_offset(*start, "TargetDrawSize") == Some((hit - start) as i64) && layout.is_a(*start, DRAW_SIZE_CONTAINER)
     })?;
-    let mut at = start;
     for _ in 0..MAX_DEPTH {
         if layout.is_a(at, GAME_BASE_TYPE) {
-            let method_table = read_u64(source, at).filter(|mt| method_table_plausible(source, *mt))?;
-            return Some(ResolveAttempt {
-                anchor: hit,
-                site: Some(start),
-                game_base: Some(at),
-                method_table: Some(method_table),
-                resolved: true,
-                candidate: true,
-                verdict: format!("candidate: up the parents of the container at 0x{start:016X}"),
-                ..ResolveAttempt::default()
-            });
+            return Some(at);
         }
         at = layout.follow(at, "parent")?;
     }
@@ -200,35 +59,10 @@ fn climb_to_game(source: &dyn Source, layout: &mut super::layout::Layout, hit: u
 const MAX_FIELD_BACK: u64 = 0x1000;
 const MAX_DEPTH: usize = 128;
 
-pub fn log_resolution(resolution: &Resolution) {
-    match resolution.accepted() {
-        Some(accepted) => eprintln!(
-            "[osu] lazer: L1 resolution — {} -> gameBase ({} attempt(s), {} candidate(s))",
-            accepted.path(),
-            resolution.attempts.len(),
-            resolution.candidates.len()
-        ),
-        None => {
-            eprintln!(
-                "[osu] lazer: L1 resolution failed — no candidate among {} attempt(s):",
-                resolution.attempts.len()
-            );
-            for attempt in resolution.attempts.iter().take(MAX_RESOLUTION_LINES) {
-                eprintln!(
-                    "    anchor=0x{:016X} delta={:#x} {} -> {}",
-                    attempt.anchor,
-                    attempt.delta,
-                    attempt.path(),
-                    attempt.verdict
-                );
-            }
-            if resolution.attempts.len() > MAX_RESOLUTION_LINES {
-                eprintln!(
-                    "    … {} more attempt(s) not printed",
-                    resolution.attempts.len() - MAX_RESOLUTION_LINES
-                );
-            }
-        }
+pub fn log_resolution(resolution: Option<&Resolution>, anchors: &[u64]) {
+    match resolution {
+        Some(r) => eprintln!("[osu] lazer: game object at 0x{:016X}, {} (hit 0x{:016X})", r.game_base, r.how, r.anchor),
+        None => eprintln!("[osu] lazer: no game object from {} hit(s): {:X?}", anchors.len(), &anchors[..anchors.len().min(MAX_RESOLUTION_LINES)]),
     }
 }
 

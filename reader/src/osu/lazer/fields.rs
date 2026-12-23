@@ -9,14 +9,6 @@ pub const DRAW_SIZE_PATTERN: &str = "00 00 80 44 00 00 40 44";
 pub const DRAW_SIZE_CONTAINER: &str = "osu.Framework.Graphics.Containers.DrawSizePreservingFillContainer";
 pub const GAME_BASE_TYPE: &str = "osu.Game.OsuGameBase";
 pub const DRAW_SIZE_HIT_LIMIT: usize = 64;
-pub const ANCHOR_SITE_DELTA: i64 = 0x24;
-pub const SITE_DELTAS: &[i64] = &[0x24, 0x28, 0x2c, 0x20, 0x30, 0x1c, 0x34];
-// (label, offset, field name): the offset is used when the field can't be found by name in the running build
-pub const GAME_BASE_HOPS: &[(&str, u64, &str)] = &[
-    ("external_link_opener", 0x0, ""),
-    ("api_access", 0x218, "<api>k__BackingField"),
-    ("game", 0x310, "game"),
-];
 pub const ANCHOR_KEY: &str = "gameBase";
 pub const ARCH_X64: &str = "x64";
 pub const ARCH_X86: &str = "x86";
@@ -38,6 +30,9 @@ pub const GAP_NO_BEATMAP: &str = "beatmap:none";
 pub const SCREEN_STACK_MAX: i32 = 64;
 pub const UNMAPPED_SCREEN_SUFFIX: &str = "not-in-observed-set";
 
+// the new results screen, opt-in since 2026.1223
+pub const RESULTS_V2: &str = "osu.Game.Screens.RankingV2.SoloResultsScreenV2";
+
 pub const SCREEN_STATE_MAP: &[(&str, &str)] = &[
     ("osu.Game.Screens.Menu.MainMenu", "menu"),
     ("osu.Game.Screens.Select.SoloSongSelect", "selectPlay"),
@@ -52,6 +47,7 @@ pub const SCREEN_STATE_MAP: &[(&str, &str)] = &[
     ("osu.Game.Screens.OnlinePlay.Playlists.PlaylistsPlayer", "play"),
     ("osu.Game.Screens.Ranking.ResultsScreen", "resultScreen"),
     ("osu.Game.Screens.Ranking.SoloResultsScreen", "resultScreen"),
+    (RESULTS_V2, "resultScreen"),
     ("osu.Game.Screens.Edit.Editor", "edit"),
     ("osu.Game.Screens.Edit.EditorLoader", "selectEdit"),
 ];
