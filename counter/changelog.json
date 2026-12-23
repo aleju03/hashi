@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.3.2",
+    "date": "2026-12-23",
+    "changes": [
+      { "kind": "fixed", "text": "Fixed lazer not being read after its latest update" },
+      { "kind": "fixed", "text": "Fixed lazer's new results screen not being recognized" }
+    ]
+  },
+  {
     "version": "1.3.1",
     "date": "2026-12-22",
     "changes": [
