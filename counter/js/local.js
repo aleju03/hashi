@@ -83,6 +83,7 @@ async function scanLocal() {
   // cover ids only last one scan
   localCovers.clear();
   localCards.clear();
+  localArt.clear();
   let looking = true;
   const watch = async () => {
     while (looking) {
@@ -106,6 +107,7 @@ async function scanLocal() {
     p.known = out.known ?? 0;
     p.plays = out.plays.map((x) => ({ ...x, title: x.title || "Unknown map" })).sort((a, b) => b.at - a.at);
     p.step = localNames(p).some((n) => !n.account) ? "names" : "review";
+    localReady(p);
   } catch {
     // it doesn't look while some are being sent
     if (await pickUpLocal()) return;
@@ -115,6 +117,11 @@ async function scanLocal() {
     looking = false;
   }
   if (localPage === p) render();
+}
+
+// the first covers, there by the time the names are gone through
+function localReady(p) {
+  for (const [play] of localMaps(localSplit(p).go).slice(0, LOCAL_ROWS)) localCover(play);
 }
 
 async function askLocal(query = "") {
@@ -291,21 +298,37 @@ function boxDoodle() {
 const localCovers = new Map();
 // a play can be in the list and in the box, and a node only in one place
 const localCards = new Map();
+// by map, the ones that are loaded: another of its plays has it at once
+const localArt = new Map();
+const LOCAL_KEPT = 64;
+
+// the ones used last, or paging through a big library would keep every cover
+function localKeep(kept, key, value) {
+  kept.delete(key);
+  kept.set(key, value);
+  if (kept.size > LOCAL_KEPT) kept.delete(kept.keys().next().value);
+}
 
 function localCover(play, kept = localCovers) {
   let node = kept.get(play.id);
   if (!node) {
     node = el("div", { class: "cover" });
-    if (play.cover) {
+    const show = (src) => {
+      node.style.setProperty("--cover", `url("${src}")`);
+      node.classList.add("loaded");
+    };
+    if (localArt.has(play.map)) show(localArt.get(play.map).src);
+    else if (play.cover) {
       const img = new Image();
       img.onload = () => {
-        node.style.setProperty("--cover", `url("${img.src}")`);
-        node.classList.add("loaded");
+        localKeep(localArt, play.map, img);
+        show(img.src);
       };
-      img.src = `${BRIDGE}/cover/local:${play.id}`;
+      // ?small: 1.3.0 had the whole background here, and the window keeps what it loaded for an hour
+      img.src = `${BRIDGE}/cover/local:${play.id}?small`;
     }
-    kept.set(play.id, node);
   }
+  localKeep(kept, play.id, node);
   return node;
 }
 
@@ -383,6 +406,8 @@ function localMapRow(p, plays) {
   const open = p.open === play.map;
   const inside = plays.filter((x) => p.picked.has(x.id)).length;
   const shown = p.whole ? plays : plays.slice(0, LOCAL_MAP_PLAYS);
+  // stable and lazer count accuracy differently
+  const both = plays.some((x) => x.client !== play.client);
   const diff = diffName(play.keys, play.version);
   return el("li", { class: `local-map${open ? " open" : ""}` },
     el("button", {
@@ -406,6 +431,7 @@ function localMapRow(p, plays) {
         el("b", {}, pct(x.accuracy)),
         mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: x.rate }))),
         el("span", { class: "when" }, localDate(x.at)),
+        both && el("span", { class: "when" }, x.client),
         localPick(p, x));
     })),
     open && shown.length < plays.length && el("button", {
@@ -456,11 +482,13 @@ function localList(rows, draw) {
   const from = p.at * LOCAL_ROWS;
   const turn = (by) => () => {
     p.at += by;
+    p.open = null;
     render();
   };
   const shown = rows.slice(from, from + LOCAL_ROWS).map(draw);
+  // as tall on every page, so the buttons under it stay where they are
   return [
-    el("ul", { class: "local-rows" }, shown),
+    el("ul", { class: `local-rows${pages > 1 ? " paged" : ""}${shown.some((x) => x.querySelector(".reason")) ? " tall" : ""}`, style: `--rows: ${LOCAL_ROWS}` }, shown),
     pages > 1 && el("div", { class: "pager" },
       el("button", { class: "link", disabled: p.at === 0, onclick: turn(-1) }, "Previous"),
       el("span", {}, `${localCount(from + 1)}–${localCount(from + shown.length)} of ${localCount(rows.length)}`),
@@ -539,6 +567,7 @@ function localNameRow(p, n) {
       class: "pick", "aria-pressed": String(on), disabled: n.account,
       onclick: () => {
         if (!p.mine.delete(n.key)) p.mine.add(n.key);
+        localReady(p);
         render();
       },
     },
@@ -623,6 +652,11 @@ function localReview(p) {
   const row = tab === "left"
     ? ({ play, why }) => localRow(play, LOCAL_LEFT[why](play), "", why === "refused" && localScore(play.osu_score))
     : (plays) => localMapRow(p, plays);
+  // only the big button sends. The newest go in last, so the covers on top are the list's first ones
+  const pickAll = (plays) => {
+    p.picked = new Set(plays.map((x) => x.id).reverse());
+    render();
+  };
   const groups = Object.keys(LOCAL_LEFT_GROUPS).map((why) => [why, left.filter((x) => x.why === why).length]).filter(([, n]) => n);
   return [
     el("p", { class: "say" }, go.length ? "Which plays?" : "No plays to send."),
@@ -642,10 +676,10 @@ function localReview(p) {
       go.length > 0 && el("div", { class: "local-side local-pack" },
         localPicks(p, picks),
         el("div", { class: "go" },
-          picks.length > 0
-            ? el("button", { class: "primary", onclick: () => sendLocal(picks) }, `Send ${localPlays(picks.length)}`)
-            : el("span", {}, "The box is empty"),
-          go.length > 1 && el("button", { class: "link", onclick: () => sendLocal(go) }, `Send all ${localCount(go.length)}`)))),
+          picks.length > 0 && el("button", { class: "primary", onclick: () => sendLocal(go.filter((x) => p.picked.has(x.id))) }, `Send ${localPlays(picks.length)}`),
+          go.length > 1 && el("div", { class: "all" },
+            picks.length < go.length && el("button", { class: "link", onclick: () => pickAll(go) }, `Add all ${localCount(go.length)}`),
+            picks.length > 1 && el("button", { class: "link", onclick: () => pickAll([]) }, "Empty the box"))))),
   ];
 }
 

@@ -323,8 +323,25 @@
   cursor: pointer;
 }
 
+.local-rows {
+  --row: 62px;
+}
+
+.local-rows.tall {
+  --row: 78px;
+}
+
+.local-rows.paged {
+  min-height: calc(var(--row) * var(--rows));
+}
+
+.local-rows .local-row {
+  min-height: var(--row);
+}
+
+/* a shadow, as a border would add to the height */
 .local-rows > li + li {
-  border-top: 1px solid var(--osu-b4);
+  box-shadow: 0 -1px var(--osu-b4);
 }
 
 .local-map .side {
@@ -379,9 +396,23 @@
 }
 
 .local-map .when {
-  margin-right: auto;
   font-size: 12px;
+  white-space: nowrap;
   color: var(--osu-f1);
+}
+
+.local-map ul li > :last-child {
+  margin-left: auto;
+}
+
+@media (max-width: 439px) {
+  .local-map ul {
+    margin-left: 2px;
+  }
+
+  .local-map ul li {
+    gap: 8px;
+  }
 }
 
 /* stays in view under the list, or beside it in a wide window */
@@ -406,6 +437,11 @@
   padding-bottom: 8px;
   font-size: 13px;
   color: var(--osu-f1);
+}
+
+.local-pack .all {
+  display: flex;
+  gap: 14px;
 }
 
 .local-picks {
@@ -508,7 +544,7 @@
 }
 
 .local-name .local-rows > li + li {
-  border-color: var(--osu-b3);
+  box-shadow: 0 -1px var(--osu-b3);
 }
 
 .local-row .facts {
