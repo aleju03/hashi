@@ -179,7 +179,8 @@ async fn route(b: &Arc<Bridge>, req: Request, has_origin: bool) -> Response<Body
             let Ok(bytes) = crate::read_capped(&file, crate::MAX_IMAGE_BYTES).await else { return empty(404) };
             let Some(mut kind) = replays::image_type(&file).or_else(|| replays::sniff_image(&bytes)) else { return empty(404) };
             let mut bytes = Bytes::from(bytes);
-            if id.starts_with("local:") {
+            // a play's is only ever in a list, the selected map's is also the overlay's background
+            if !["selected", "etterna"].contains(&id) {
                 if let Some(small) = replays::small_cover(bytes.clone()).await {
                     (bytes, kind) = (small.into(), "image/jpeg");
                 }

@@ -109,7 +109,8 @@ function cover(p) {
         node.style.setProperty("--cover", `url("${img.src}")`);
         node.classList.add("loaded");
       };
-      img.src = `${BRIDGE}/cover/${encodeURIComponent(p.id)}`;
+      // ?small: before, this was the whole background, and the window keeps what it loaded for an hour
+      img.src = `${BRIDGE}/cover/${encodeURIComponent(p.id)}?small`;
     }
     covers.set(p.id, node);
   }
