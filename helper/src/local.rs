@@ -221,7 +221,7 @@ pub(crate) struct Saved {
 impl Saved {
     fn public(&self) -> Value {
         json!({
-            "id": self.id, "client": self.client, "name": self.name, "at": self.at,
+            "id": self.id, "client": self.client, "name": self.name, "at": self.at, "map": self.md5,
             "title": self.title, "artist": self.artist, "version": self.version, "keys": self.keys,
             "mods": self.mods, "rate": self.rate, "accuracy": self.accuracy, "missing": self.missing, "refused": self.refused,
             "osu_score": self.osu_score,
@@ -1629,6 +1629,8 @@ mod tests {
         assert_eq!(missing(""), Value::Null);
         let new = found.iter().find(|p| p["title"] == "new" && p["missing"].is_null()).unwrap();
         assert_eq!((&new["keys"], &new["at"], &new["client"], &new["name"], &new["map_id"]), (&json!(7), &json!(AT), &json!("stable"), &json!("someone"), &json!(1)));
+        // what the page puts a map's plays together by, also with no title to go by
+        assert!(found.iter().all(|p| p["map"].as_str().is_some_and(|m| m.len() == 32)));
 
         let first_found = b.st().local.found.clone();
         assert_eq!(first_found["stable"], 10, "the copy is the same play");

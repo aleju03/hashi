@@ -290,10 +290,201 @@
   margin: 8px 0 4px;
 }
 
+.local-pick .local-search {
+  height: 42px;
+  margin: 10px 0 8px;
+  padding: 0 14px;
+  font-size: 16px;
+}
+
 .local-all {
   display: block;
   margin: 8px 2px 4px auto;
   font-size: 12px;
+}
+
+.local-row .key, .local-map .key {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.local-row.in .cover {
+  opacity: 0.45;
+}
+
+.local-map > .local-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.local-rows > li + li {
+  border-top: 1px solid var(--osu-b4);
+}
+
+.local-map .side {
+  font-size: 13px;
+}
+
+.local-map .inside {
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.local-map .turn svg {
+  display: block;
+  fill: none;
+  stroke: var(--osu-f1);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.local-map.open .turn svg {
+  transform: rotate(180deg);
+}
+
+/* in line with the title */
+.local-map ul {
+  margin: 0 2px 8px 70px;
+  padding: 0;
+  list-style: none;
+}
+
+.local-map ul li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+}
+
+.local-map ul li + li {
+  border-top: 1px solid var(--osu-b4);
+}
+
+.local-map ul b {
+  min-width: 64px;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.local-map .mods {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.local-map .when {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--osu-f1);
+}
+
+/* stays in view under the list, or beside it in a wide window */
+.local-pack {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 18px;
+  margin: 14px -16px 0;
+  padding: 8px 16px;
+  border-top: 1px solid var(--osu-b4);
+  background: var(--osu-b5);
+}
+
+.local-pack .go {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 8px;
+  font-size: 13px;
+  color: var(--osu-f1);
+}
+
+.local-picks {
+  position: relative;
+  flex-shrink: 0;
+  width: 200px;
+  height: 126px;
+}
+
+.local-picks .local-box {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+}
+
+.local-picks .local-row {
+  position: absolute;
+  top: 18px;
+  left: 30px;
+  padding: 0;
+  border: 0;
+  background: none;
+  transform: rotate(-9deg);
+  cursor: pointer;
+}
+
+.local-picks .local-row:nth-child(2) {
+  top: 14px;
+  left: 100px;
+  transform: rotate(7deg);
+}
+
+.local-picks .local-row:nth-child(3) {
+  top: 8px;
+  left: 64px;
+  transform: rotate(-3deg);
+}
+
+.local-picks .local-row:nth-child(4) {
+  top: 30px;
+  left: 40px;
+  transform: rotate(-11deg);
+}
+
+.local-picks .local-row:nth-child(5) {
+  top: 30px;
+  left: 90px;
+  transform: rotate(10deg);
+}
+
+.local-picks .local-row .cover {
+  width: 72px;
+  height: 50px;
+}
+
+.local-picks .local-row:hover .cover {
+  filter: brightness(1.15);
+}
+
+.local-picks .tip {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  width: max-content;
+  max-width: 300px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--osu-b3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.local-picks .tip:empty {
+  display: none;
+}
+
+.local-picks .tip > * {
+  display: block;
 }
 
 .local-why {
@@ -316,11 +507,7 @@
   padding: 8px 2px;
 }
 
-.local-row + .local-row {
-  border-top: 1px solid var(--osu-b4);
-}
-
-.local-name .local-row + .local-row {
+.local-name .local-rows > li + li {
   border-color: var(--osu-b3);
 }
 
@@ -418,6 +605,15 @@
   .roomy .local-main {
     grid-column: 1;
     grid-row: 1;
+  }
+
+  .roomy .local-pack {
+    bottom: auto;
+    flex-direction: column;
+    align-items: flex-start;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
 }
 

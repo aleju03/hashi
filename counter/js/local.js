@@ -6,11 +6,14 @@ let localJob = null;
 let localKept = null;
 
 const LOCAL_ROWS = 8;
+// of one map's plays, before they're all asked for
+const LOCAL_MAP_PLAYS = 8;
+// covers that fit in the box
+const LOCAL_CARDS = 5;
 const LOCAL_ASK_MS = 1000;
 const LOCAL_TOLD = "hashi-local-told";
 const LOCAL_GAMES = [["stable", "osu!stable"], ["lazer", "osu!lazer"]];
 const LOCAL_LEFT = {
-  you: () => "You left it out",
   name: (p) => `Played as ${p.name || "no name"}`,
   map: () => "The map isn't on this computer",
   replay: () => "Has no replay saved",
@@ -20,7 +23,7 @@ const LOCAL_LEFT = {
   practice: () => "A practice map or a cut",
   refused: (p) => p.refused ?? "Mania Tracker refused it before",
 };
-const LOCAL_LEFT_GROUPS = { you: "By you", name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", practice: "Practice and cuts", refused: "Refused before" };
+const LOCAL_LEFT_GROUPS = { name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", practice: "Practice and cuts", refused: "Refused before" };
 const LOCAL_RESULTS = {
   taken: "Another player already has this play",
   review: "Saved, but hidden and not counted",
@@ -45,7 +48,7 @@ function openLocal() {
     localPage = localKept;
     return render();
   }
-  localPage = { user: snapshot.connection.username, step: localJob ? "send" : "start", games: null, found: {}, plays: null, mine: new Set(), out: new Set(), q: "", peek: null, tab: null, at: 0 };
+  localPage = { user: snapshot.connection.username, step: localJob ? "send" : "start", games: null, found: {}, plays: null, mine: new Set(), picked: new Set(), q: "", open: null, whole: false, over: null, peek: null, tab: null, at: 0 };
   render();
   if (!localJob) findLocalGames();
 }
@@ -79,6 +82,7 @@ async function scanLocal() {
   Object.assign(p, { step: "scan", error: null, doing: null, checked: null, known: 0 });
   // cover ids only last one scan
   localCovers.clear();
+  localCards.clear();
   let looking = true;
   const watch = async () => {
     while (looking) {
@@ -139,7 +143,7 @@ function localSplit(p) {
   const left = [];
   for (const play of p.plays) {
     const name = localName(play.name);
-    const why = name !== own && !p.mine.has(name) ? "name" : play.missing ?? (p.out.has(play.id) ? "you" : null);
+    const why = name !== own && !p.mine.has(name) ? "name" : play.missing;
     if (why) left.push({ play, why });
     else go.push(play);
   }
@@ -285,9 +289,11 @@ function boxDoodle() {
 
 // kept across redraws so loaded covers don't fade in again
 const localCovers = new Map();
+// a play can be in the list and in the box, and a node only in one place
+const localCards = new Map();
 
-function localCover(play) {
-  let node = localCovers.get(play.id);
+function localCover(play, kept = localCovers) {
+  let node = kept.get(play.id);
   if (!node) {
     node = el("div", { class: "cover" });
     if (play.cover) {
@@ -298,7 +304,7 @@ function localCover(play) {
       };
       img.src = `${BRIDGE}/cover/local:${play.id}`;
     }
-    localCovers.set(play.id, node);
+    kept.set(play.id, node);
   }
   return node;
 }
@@ -349,26 +355,98 @@ function localPeekList(p, n) {
     rows.length ? localList(rows, (x) => localRow(x)) : el("p", { class: "caption" }, "No plays match."));
 }
 
-function localLeave(p, play) {
-  const out = p.out.has(play.id);
+function localPick(p, play) {
+  const on = p.picked.has(play.id);
   return el("button", {
-    class: "link", "aria-label": `${out ? "Put back" : "Leave out"} ${play.title}`,
+    class: on ? "link" : "key", "aria-label": `${on ? "Take out" : "Add"} ${play.title}, ${pct(play.accuracy)}`,
     onclick: () => {
-      if (!p.out.delete(play.id)) p.out.add(play.id);
+      if (!p.picked.delete(play.id)) p.picked.add(play.id);
       render();
     },
-  }, out ? "Put back" : "Leave out");
+  }, on ? "Take out" : "Add");
 }
 
-function localLeaveAll(p, plays, back) {
-  return el("button", {
-    class: "link local-all",
-    onclick: () => {
-      for (const play of plays) back ? p.out.delete(play.id) : p.out.add(play.id);
-      p.at = 0;
-      render();
+// the newest play first, in the maps and in each one
+function localMaps(plays) {
+  const maps = new Map();
+  for (const play of plays) {
+    const list = maps.get(play.map);
+    if (list) list.push(play);
+    else maps.set(play.map, [play]);
+  }
+  return [...maps.values()];
+}
+
+function localMapRow(p, plays) {
+  const [play] = plays;
+  if (plays.length === 1) return localRow(play, null, p.picked.has(play.id) ? "in" : "", localPick(p, play));
+  const open = p.open === play.map;
+  const inside = plays.filter((x) => p.picked.has(x.id)).length;
+  const shown = p.whole ? plays : plays.slice(0, LOCAL_MAP_PLAYS);
+  const diff = diffName(play.keys, play.version);
+  return el("li", { class: `local-map${open ? " open" : ""}` },
+    el("button", {
+      class: "local-row", "aria-expanded": String(open),
+      onclick: () => {
+        Object.assign(p, { open: open ? null : play.map, whole: false });
+        render();
+      },
     },
-  }, `${back ? "Put back" : "Leave out"} all ${localCount(plays.length)}`);
+      localCover(play),
+      el("span", { class: "text" },
+        el("span", { class: "title", title: `${play.artist} - ${play.title}` }, play.title),
+        diff && el("span", { class: "facts" }, el("span", {}, diff))),
+      el("span", { class: "side" },
+        el("b", {}, localPlays(plays.length)),
+        inside > 0 && el("span", { class: "inside" }, `${localCount(inside)} in the box`)),
+      inkIcon("turn", `<path d="M3 5.200 7 9.300l4.200-4.200"/>`)),
+    open && el("ul", {}, shown.map((x) => {
+      const mods = modList(x.mods);
+      return el("li", {},
+        el("b", {}, pct(x.accuracy)),
+        mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: x.rate }))),
+        el("span", { class: "when" }, localDate(x.at)),
+        localPick(p, x));
+    })),
+    open && shown.length < plays.length && el("button", {
+      class: "link local-all",
+      onclick: () => {
+        p.whole = true;
+        render();
+      },
+    }, `Show all ${localCount(plays.length)}`));
+}
+
+const PICKS_DOODLE = `<svg viewBox="0 0 200 92" width="200" height="92" aria-hidden="true"><g class="ink">
+  <path class="ground" d="M4 87q48-4 96-1t96-2"/><path class="side" d="M34 20q66 5 132-1-1 36-3 66-64 4-126 1-2-31-3-66z"/>
+  <path class="flap" d="M34 20Q20 29 11 42q12 3 25 3M166 19q14 9 24 22-12 4-25 4"/><path class="tape" d="M100 23q1 10 0 19"/>
+</g></svg>`;
+
+// the last ones added stick out of it
+function localPicks(p, picks) {
+  const front = el("span", { class: "local-box" });
+  front.innerHTML = PICKS_DOODLE;
+  const tip = el("div", { class: "tip" });
+  const over = (play) => {
+    p.over = play?.id ?? null;
+    tip.replaceChildren(...(play ? [
+      el("b", {}, play.title),
+      el("span", {}, [diffName(play.keys, play.version), pct(play.accuracy), localDate(play.at)].filter(Boolean).join(", ")),
+    ] : []));
+  };
+  const cards = picks.slice(-LOCAL_CARDS);
+  over(cards.find((x) => x.id === p.over));
+  return el("div", { class: "local-picks" },
+    cards.map((play) => el("button", {
+      class: "local-row", "aria-label": `Take out ${play.title}, ${pct(play.accuracy)}`,
+      onmouseenter: () => over(play), onmouseleave: () => over(null), onfocus: () => over(play), onblur: () => over(null),
+      onclick: () => {
+        p.picked.delete(play.id);
+        p.over = null;
+        render();
+      },
+    }, localCover(play, localCards))),
+    front, tip);
 }
 
 function localList(rows, draw) {
@@ -535,37 +613,39 @@ function localNamesStep(p) {
 
 function localReview(p) {
   const { go, left } = localSplit(p);
-  const tab = p.tab ?? (go.length ? "go" : "left");
+  const tab = left.length ? p.tab ?? (go.length ? "go" : "left") : "go";
   const others = localNames(p).filter((n) => !n.account);
   const mine = [snapshot.connection.username, ...others.filter((n) => p.mine.has(n.key)).map((n) => n.name || "No name")];
-  const rows = tab === "left"
-    ? left.filter((x) => localFound(p.q, x.play))
-    : go.filter((x) => localFound(p.q, x)).map((play) => ({ play }));
-  const row = ({ play, why }) => localRow(play, why && LOCAL_LEFT[why](play), "", !why || why === "you" ? localLeave(p, play) : why === "refused" && localScore(play.osu_score));
-  const all = (tab === "left" ? rows.filter((x) => x.why === "you") : p.q ? rows : []).map((x) => x.play);
+  const byId = new Map(p.picked.size ? go.map((x) => [x.id, x]) : []);
+  // one picked under a name that was unticked after isn't sent
+  const picks = [...p.picked].map((id) => byId.get(id)).filter(Boolean);
+  const rows = tab === "left" ? left.filter((x) => localFound(p.q, x.play)) : localMaps(go.filter((x) => localFound(p.q, x)));
+  const row = tab === "left"
+    ? ({ play, why }) => localRow(play, LOCAL_LEFT[why](play), "", why === "refused" && localScore(play.osu_score))
+    : (plays) => localMapRow(p, plays);
   const groups = Object.keys(LOCAL_LEFT_GROUPS).map((why) => [why, left.filter((x) => x.why === why).length]).filter(([, n]) => n);
   return [
-    el("p", { class: "say" }, go.length ? `${localPlays(go.length)} to send` : "No plays to send."),
-    el("div", { class: "local-cols" },
-      el("div", { class: "local-side" },
+    el("p", { class: "say" }, go.length ? "Which plays?" : "No plays to send."),
+    el("div", { class: "local-cols local-pick" },
+      el("div", { class: "local-main" },
+        p.plays.length > LOCAL_ROWS && localSearch(p),
+        left.length > 0 && localTabs([["go", "To send", go.length], ["left", "Left out", left.length]], tab),
+        tab === "left" && groups.length > 1 && el("p", { class: "local-why" }, groups.map(([why, n]) => el("span", {}, `${LOCAL_LEFT_GROUPS[why]} `, el("b", {}, localCount(n))))),
+        rows.length ? localList(rows, row) : (p.q || left.length > 0) && el("p", { class: "caption" }, p.q ? "No plays match." : "Nothing to send."),
         el("div", { class: "local-facts" },
-          LOCAL_GAMES.map(([g, name]) => [name, go.filter((x) => x.client === g).length]).filter(([, n]) => n).map(([name, n]) => localFact(name, localCount(n))),
           p.known > 0 && localFact("Already on Mania Tracker", localCount(p.known)),
           others.length > 0 && el("div", { class: "local-fact" },
             el("span", {}, "Played as ", el("b", {}, mine.join(", "))),
             el("button", { class: "link", onclick: () => { p.step = "names"; render(); } }, "Change"))),
-        go.length > 0 && el("p", { class: "caption" }, "Each one goes with its replay and map. It can take a while, and you can keep playing meanwhile."),
         localUnseen(p) && el("p", { class: "caption" }, localUnseen(p)),
-        el("div", { class: "local-go" },
-          go.length > 0 && el("button", { class: "primary", onclick: () => sendLocal(go) }, `Send ${localPlays(go.length)}`),
-          localAgain(),
-          boxDoodle())),
-      el("div", { class: "local-main" },
-        localTabs([["go", "To send", go.length], ["left", "Left out", left.length]], tab),
-        tab === "left" && groups.length > 1 && el("p", { class: "local-why" }, groups.map(([why, n]) => el("span", {}, `${LOCAL_LEFT_GROUPS[why]} `, el("b", {}, localCount(n))))),
-        p.plays.length > LOCAL_ROWS && localSearch(p),
-        all.length > 1 && localLeaveAll(p, all, tab === "left"),
-        rows.length ? localList(rows, row) : el("p", { class: "caption" }, p.q ? "No plays match." : tab === "left" ? "Nothing is left out." : "Nothing to send."))),
+        localAgain()),
+      go.length > 0 && el("div", { class: "local-side local-pack" },
+        localPicks(p, picks),
+        el("div", { class: "go" },
+          picks.length > 0
+            ? el("button", { class: "primary", onclick: () => sendLocal(picks) }, `Send ${localPlays(picks.length)}`)
+            : el("span", {}, "The box is empty"),
+          go.length > 1 && el("button", { class: "link", onclick: () => sendLocal(go) }, `Send all ${localCount(go.length)}`)))),
   ];
 }
 
