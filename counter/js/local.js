@@ -22,8 +22,9 @@ const LOCAL_LEFT = {
   convert: () => "Not a mania map",
   practice: () => "A practice map or a cut",
   refused: (p) => p.refused ?? "Mania Tracker refused it before",
+  better: () => "You already sent a better one",
 };
-const LOCAL_LEFT_GROUPS = { name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", practice: "Practice and cuts", refused: "Refused before" };
+const LOCAL_LEFT_GROUPS = { name: "Other names", map: "No map", replay: "No replay", tracked: "Already tracked", deleted: "Deleted", convert: "Not a mania map", practice: "Practice and cuts", refused: "Refused before", better: "Better one sent" };
 const LOCAL_RESULTS = {
   taken: "Another player already has this play",
   review: "Saved, but hidden and not counted",
@@ -105,6 +106,7 @@ async function scanLocal() {
     p.unread = out.unread;
     // the ones the site already had last time, not looked at again
     p.known = out.known ?? 0;
+    p.siteBest = out.site_best ?? {};
     p.plays = out.plays.map((x) => ({ ...x, title: x.title || "Unknown map" })).sort((a, b) => b.at - a.at);
     p.step = localNames(p).some((n) => !n.account) ? "names" : "review";
     localReady(p);
@@ -121,7 +123,7 @@ async function scanLocal() {
 
 // the first covers, there by the time the names are gone through
 function localReady(p) {
-  for (const [play] of localMaps(localSplit(p).go).slice(0, LOCAL_ROWS)) localCover(play);
+  for (const [play] of localOffer(p).maps.slice(0, LOCAL_ROWS)) localCover(play);
 }
 
 async function askLocal(query = "") {
@@ -155,6 +157,57 @@ function localSplit(p) {
     else go.push(play);
   }
   return { go, left };
+}
+
+// The best play of each map, speed and mods, by stable's accuracy and by ScoreV2's, which Dan goes by:
+// often the same play. The ones the site has count too, also deleted ones, or the second best would
+// go in their place
+function localBest(p, go) {
+  const site = new Map(Object.entries(p.siteBest));
+  for (const { missing, combo, accuracies: [stable, v2] } of p.plays) {
+    if (missing !== "tracked" && missing !== "deleted") continue;
+    const had = site.get(combo) ?? [0, 0];
+    site.set(combo, [Math.max(had[0], stable), Math.max(had[1], v2)]);
+  }
+  const tops = new Map();
+  for (const play of go) {
+    const top = tops.get(play.combo);
+    if (!top) {
+      tops.set(play.combo, [play, play]);
+      continue;
+    }
+    for (const by of [0, 1]) {
+      const [a, b] = [play, top[by]];
+      if ((a.accuracies[by] - b.accuracies[by] || a.accuracies[1 - by] - b.accuracies[1 - by] || a.at - b.at) > 0) top[by] = play;
+    }
+  }
+  // id → what it's the best by
+  const best = new Map();
+  for (const [combo, [stable, v2]] of tops) {
+    const had = site.get(combo) ?? [0, 0];
+    let most = had[1];
+    if (stable.accuracies[0] > had[0]) {
+      best.set(stable.id, "Best");
+      most = Math.max(most, stable.accuracies[1]);
+    }
+    if (v2.accuracies[1] > most) best.set(v2.id, "Best ScoreV2");
+  }
+  return best;
+}
+
+// the maps with a best play to send, and what's left out: a map with only worse ones than the site has
+// is there, still to be added by hand
+function localOffer(p) {
+  // gone through again only for other names, with tens of thousands of plays it's felt in every click
+  const names = [snapshot.connection.username, ...p.mine].join("\n");
+  if (p.offer?.plays === p.plays && p.offer.names === names) return p.offer;
+  const { go, left } = localSplit(p);
+  const best = localBest(p, go);
+  const all = localMaps(go);
+  const offered = (plays) => plays.some((x) => best.has(x.id));
+  const maps = all.filter(offered).map((plays) => [...plays.filter((x) => best.has(x.id)), ...plays.filter((x) => !best.has(x.id))]);
+  const worse = all.filter((plays) => !offered(plays)).flat().map((play) => ({ play, why: "better" }));
+  return (p.offer = { plays: p.plays, names, go, best, maps, left: [...worse, ...left].sort((a, b) => b.play.at - a.play.at) });
 }
 
 let localPressed = false;
@@ -400,7 +453,7 @@ function localMaps(plays) {
   return [...maps.values()];
 }
 
-function localMapRow(p, plays) {
+function localMapRow(p, plays, best) {
   const [play] = plays;
   if (plays.length === 1) return localRow(play, null, p.picked.has(play.id) ? "in" : "", localPick(p, play));
   const open = p.open === play.map;
@@ -432,6 +485,7 @@ function localMapRow(p, plays) {
         mods.length > 0 && el("span", { class: "mods" }, mods.map((m) => modBadge(m, { rate: x.rate }))),
         el("span", { class: "when" }, localDate(x.at)),
         both && el("span", { class: "when" }, x.client),
+        best.has(x.id) && el("span", { class: "best" }, best.get(x.id)),
         localPick(p, x));
     })),
     open && shown.length < plays.length && el("button", {
@@ -641,29 +695,31 @@ function localNamesStep(p) {
 }
 
 function localReview(p) {
-  const { go, left } = localSplit(p);
-  const tab = left.length ? p.tab ?? (go.length ? "go" : "left") : "go";
+  const { go, best, maps, left } = localOffer(p);
+  const tab = left.length ? p.tab ?? (best.size ? "go" : "left") : "go";
   const others = localNames(p).filter((n) => !n.account);
   const mine = [snapshot.connection.username, ...others.filter((n) => p.mine.has(n.key)).map((n) => n.name || "No name")];
   const byId = new Map(p.picked.size ? go.map((x) => [x.id, x]) : []);
   // one picked under a name that was unticked after isn't sent
   const picks = [...p.picked].map((id) => byId.get(id)).filter(Boolean);
-  const rows = tab === "left" ? left.filter((x) => localFound(p.q, x.play)) : localMaps(go.filter((x) => localFound(p.q, x)));
+  const rows = tab === "left" ? left.filter((x) => localFound(p.q, x.play)) : maps.filter(([x]) => localFound(p.q, x));
   const row = tab === "left"
-    ? ({ play, why }) => localRow(play, LOCAL_LEFT[why](play), "", why === "refused" && localScore(play.osu_score))
-    : (plays) => localMapRow(p, plays);
+    ? ({ play, why }) => localRow(play, LOCAL_LEFT[why](play), why === "better" && p.picked.has(play.id) ? "in" : "",
+      why === "better" ? localPick(p, play) : why === "refused" && localScore(play.osu_score))
+    : (plays) => localMapRow(p, plays, best);
   // only the big button sends. The newest go in last, so the covers on top are the list's first ones
-  const pickAll = (plays) => {
-    p.picked = new Set(plays.map((x) => x.id).reverse());
+  const pickBest = () => {
+    p.picked = new Set([...p.picked, ...maps.flat().filter((x) => best.has(x.id)).map((x) => x.id).reverse()]);
     render();
   };
+  const toAdd = [...best.keys()].filter((id) => !p.picked.has(id)).length;
   const groups = Object.keys(LOCAL_LEFT_GROUPS).map((why) => [why, left.filter((x) => x.why === why).length]).filter(([, n]) => n);
   return [
-    el("p", { class: "say" }, go.length ? "Which plays?" : "No plays to send."),
+    el("p", { class: "say" }, best.size ? "Which plays?" : go.length ? "Your best plays are already sent." : "No plays to send."),
     el("div", { class: "local-cols local-pick" },
       el("div", { class: "local-main" },
         p.plays.length > LOCAL_ROWS && localSearch(p),
-        left.length > 0 && localTabs([["go", "To send", go.length], ["left", "Left out", left.length]], tab),
+        left.length > 0 && localTabs([["go", "To send", best.size], ["left", "Left out", left.length]], tab),
         tab === "left" && groups.length > 1 && el("p", { class: "local-why" }, groups.map(([why, n]) => el("span", {}, `${LOCAL_LEFT_GROUPS[why]} `, el("b", {}, localCount(n))))),
         rows.length ? localList(rows, row) : (p.q || left.length > 0) && el("p", { class: "caption" }, p.q ? "No plays match." : "Nothing to send."),
         el("div", { class: "local-facts" },
@@ -677,9 +733,10 @@ function localReview(p) {
         localPicks(p, picks),
         el("div", { class: "go" },
           picks.length > 0 && el("button", { class: "primary", onclick: () => sendLocal(go.filter((x) => p.picked.has(x.id))) }, `Send ${localPlays(picks.length)}`),
-          go.length > 1 && el("div", { class: "all" },
-            picks.length < go.length && el("button", { class: "link", onclick: () => pickAll(go) }, `Add all ${localCount(go.length)}`),
-            picks.length > 1 && el("button", { class: "link", onclick: () => pickAll([]) }, "Empty the box"))))),
+          best.size > 1 && toAdd > 0 && el("p", { class: "caption" }, "The best per map, rate and mods."),
+          (best.size > 1 || picks.length > 1) && el("div", { class: "all" },
+            best.size > 1 && toAdd > 0 && el("button", { class: "link", onclick: pickBest }, `Add all ${localCount(best.size)} best`),
+            picks.length > 1 && el("button", { class: "link", onclick: () => { p.picked = new Set(); render(); } }, "Empty the box"))))),
   ];
 }
 

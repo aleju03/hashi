@@ -406,6 +406,15 @@ pub(crate) fn replay_accuracy(r: &osr::Replay, lazer: bool) -> Option<f64> {
     (counts.iter().sum::<u32>() > 0).then(|| crate::judge::accuracy(&counts, mode))
 }
 
+// the accuracy as stable counts it and as ScoreV2 does, whatever game it was played in, in millionths
+// of a percent: whole numbers, so the same play is never better than itself
+pub(crate) fn accuracies(r: &osr::Replay) -> [u32; 2] {
+    use crate::judge::Mode;
+    let [n300, n100, n50, geki, katu, miss] = r.counts;
+    let counts = [0, geki, n300, katu, n100, n50, miss];
+    [Mode::Stable, Mode::StableV2].map(|mode| (crate::judge::accuracy(&counts, mode) * 1e6).round() as u32)
+}
+
 fn update(b: &Arc<Bridge>, id: &str, f: impl FnOnce(&mut Item)) {
     if let Some(item) = b.st().queue.get_mut(id) {
         f(item);

@@ -32,6 +32,39 @@ pub(crate) fn replay_mods(replay: &crate::osr::Replay, lazer: bool) -> (String, 
     (list.iter().map(acronym).collect(), lazer_rate(list).filter(|r| (r - default).abs() > 1e-9))
 }
 
+// what tells plays of one map apart as different ones: the speed and the mods, however the speed is
+// pitched, and the settings of the others
+pub(crate) fn replay_combo(replay: &crate::osr::Replay, lazer: bool) -> String {
+    let pitched = |m: &str| match m {
+        "NC" => "DT".to_string(),
+        "DC" => "HT".to_string(),
+        _ => m.to_string(),
+    };
+    let list = replay.lazer.as_ref().filter(|_| lazer).and_then(|l| l.get("mods")).and_then(Value::as_array);
+    let (rate, mut mods): (Option<f64>, Vec<String>) = match list {
+        None => {
+            let mods = stable_mods(replay.mods);
+            let has = |a: &str| mods.iter().any(|m| m == a);
+            let rate = if has("DT") || has("NC") { 1.5 } else if has("HT") || has("DC") { 0.75 } else { 1.0 };
+            (Some(rate), mods.iter().map(|m| pitched(m)).collect())
+        }
+        Some(list) => {
+            let rate = lazer_rate(list);
+            let settings = |m: &Value| {
+                let mut set = m.get("settings").and_then(Value::as_object).cloned().unwrap_or_default();
+                set.remove("adjust_pitch");
+                if rate.is_some() {
+                    set.remove("speed_change");
+                }
+                if set.is_empty() { String::new() } else { Value::Object(set).to_string() }
+            };
+            (rate, list.iter().map(|m| pitched(acronym(m)) + &settings(m)).collect())
+        }
+    };
+    mods.sort_unstable();
+    format!("{} {}", rate.map_or("varies".into(), |r| r.to_string()), mods.join(" "))
+}
+
 // the one speed a lazer play ran at, None when it changes during the play
 fn lazer_rate(mods: &[Value]) -> Option<f64> {
     let rate: Vec<&Value> = mods.iter().filter(|m| ["DT", "NC", "HT", "DC", "WU", "WD", "AS"].contains(&acronym(m))).collect();
@@ -1354,6 +1387,29 @@ fn summary(j: &Judged, thumb_left: bool, own_fingers: Option<&[String]>, at: &st
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plays_of_one_speed_and_mods_are_told_apart_from_others() {
+        let stable = |mods: i64| crate::osr::Replay { mode: 3, lazer_file: false, mods, counts: [0; 6], rows: vec![], lazer: None, online_id: None };
+        let lazer = |mods: serde_json::Value| crate::osr::Replay { lazer_file: true, lazer: Some(serde_json::json!({ "mods": mods })), ..stable(0) };
+        let s = |mods| super::replay_combo(&stable(mods), false);
+        let l = |mods| super::replay_combo(&lazer(mods), true);
+        use serde_json::json;
+        // NC is DT, on either game
+        assert_eq!(s(64), s(64 | 512));
+        assert_eq!(l(json!([{ "acronym": "NC" }])), s(64));
+        assert_eq!(l(json!([])), s(0));
+        assert_ne!(s(0), s(64));
+        // the speed, however it's pitched
+        let dt = |v: f64, pitch: bool| l(json!([{ "acronym": "DT", "settings": { "speed_change": v, "adjust_pitch": pitch } }]));
+        assert_eq!(dt(1.2, false), dt(1.2, true));
+        assert_ne!(dt(1.2, false), dt(1.3, false));
+        assert_eq!(dt(1.5, false), s(64));
+        // in any order, and with other settings another
+        assert_eq!(l(json!([{ "acronym": "MR" }, { "acronym": "DT" }])), l(json!([{ "acronym": "DT" }, { "acronym": "MR" }])));
+        let da = |od: f64| l(json!([{ "acronym": "DA", "settings": { "overall_difficulty": od } }]));
+        assert_ne!(da(8.0), da(9.0));
+    }
+
     #[test]
     fn nc_and_pf_drop_what_they_imply() {
         let bits = (1 << 5) | (1 << 6) | (1 << 9) | (1 << 14);

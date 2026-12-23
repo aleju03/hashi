@@ -401,6 +401,11 @@
   color: var(--osu-f1);
 }
 
+.local-map .best {
+  font-size: 12px;
+  color: var(--accent);
+}
+
 .local-map ul li > :last-child {
   margin-left: auto;
 }

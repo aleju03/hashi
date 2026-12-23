@@ -38,12 +38,14 @@ pub(crate) struct Local {
 }
 
 // The replays the site already has for one account, so a search neither reads them nor asks about them
-// again. 8 bytes each, the start of a hash of the file's name: osu! names every replay for its play
-// alone. Dropped after a while, so a play gone from the site comes back
+// again. By the start of a hash of the file's name: osu! names every replay for its play alone. Dropped
+// after a while, so a play gone from the site comes back
 struct Known {
     account: String,
     since: i64,
-    keys: HashSet<u64>,
+    // (combo, accuracies), or the site's best of a map would be gone from the next search and its second
+    // best look like the best. Both 0 for a copy
+    keys: HashMap<u64, (u64, [u32; 2])>,
     changed: bool,
 }
 
@@ -52,10 +54,14 @@ const KNOWN_FOR_MS: i64 = 30 * 24 * 3600 * 1000;
 // counted, its play already counts once
 const COPY: u64 = 1 << 63;
 
-fn file_key(file: &Path) -> Option<u64> {
+fn start_of_hash(text: &str) -> u64 {
     use sha2::Digest;
+    u64::from_le_bytes(sha2::Sha256::digest(text.as_bytes())[..8].try_into().unwrap())
+}
+
+fn file_key(file: &Path) -> Option<u64> {
     let name = file.file_name()?.to_string_lossy().to_lowercase();
-    Some(u64::from_le_bytes(sha2::Sha256::digest(name.as_bytes())[..8].try_into().ok()?) & !COPY)
+    Some(start_of_hash(&name) & !COPY)
 }
 
 fn account_key(a: &Binding) -> String {
@@ -63,8 +69,11 @@ fn account_key(a: &Binding) -> String {
 }
 
 fn known_file(b: &Bridge, account: &str) -> PathBuf {
-    b.env.data_dir.join(format!("local-known-{account}.bin"))
+    b.env.data_dir.join(format!("local-known-{account}.dat"))
 }
+
+// a play in that file: key, combo and both accuracies
+const KNOWN_BYTES: usize = 24;
 
 // the account's list, read in if it isn't already
 async fn load_known(b: &Arc<Bridge>, account: &Binding) {
@@ -72,11 +81,18 @@ async fn load_known(b: &Arc<Bridge>, account: &Binding) {
     if b.st().local.known.as_ref().is_some_and(|k| k.account == account) {
         return;
     }
-    let bytes = tokio::fs::read(known_file(b, &account)).await.unwrap_or_default();
+    let file = known_file(b, &account);
+    // 1.3's, without the accuracies
+    let _ = tokio::fs::remove_file(file.with_extension("bin")).await;
+    let bytes = tokio::fs::read(file).await.unwrap_or_default();
     let since = bytes.get(..8).and_then(|s| s.try_into().ok()).map(i64::from_le_bytes).filter(|at| now_ms() - at < KNOWN_FOR_MS);
     let keys = match since {
-        Some(_) => bytes[8..].as_chunks::<8>().0.iter().map(|k| u64::from_le_bytes(*k)).collect(),
-        None => HashSet::new(),
+        Some(_) => bytes[8..].as_chunks::<KNOWN_BYTES>().0.iter().map(|k| {
+            let long = |at: usize| u64::from_le_bytes(k[at..at + 8].try_into().unwrap());
+            let short = |at: usize| u32::from_le_bytes(k[at..at + 4].try_into().unwrap());
+            (long(0), (long(8), [short(16), short(20)]))
+        }).collect(),
+        None => HashMap::new(),
     };
     b.st().local.known = Some(Known { account, since: since.unwrap_or_else(now_ms), keys, changed: false });
 }
@@ -84,8 +100,13 @@ async fn load_known(b: &Arc<Bridge>, account: &Binding) {
 fn add_known(local: &mut Local, account: &Binding, p: &Saved) {
     let account = account_key(account);
     let Some(k) = local.known.as_mut().filter(|k| k.account == account) else { return };
-    for key in p.key.into_iter().chain(p.copies.iter().map(|c| c | COPY)) {
-        k.changed |= k.keys.insert(key);
+    // from a job 1.3 left on disk: read again on the next search
+    if p.combo == 0 {
+        return;
+    }
+    let of = p.key.map(|key| (key, (p.combo, p.accuracies)));
+    for (key, play) in of.into_iter().chain(p.copies.iter().map(|c| (c | COPY, (0, [0; 2])))) {
+        k.changed |= k.keys.insert(key, play) != Some(play);
     }
 }
 
@@ -96,9 +117,14 @@ async fn save_known(b: &Arc<Bridge>) {
         let mut s = b.st();
         let Some(k) = s.local.known.as_mut().filter(|k| k.changed) else { return };
         k.changed = false;
-        let mut keys: Vec<u64> = k.keys.iter().copied().collect();
-        keys.sort_unstable();
-        let bytes: Vec<u8> = k.since.to_le_bytes().into_iter().chain(keys.into_iter().flat_map(u64::to_le_bytes)).collect();
+        let mut bytes = Vec::with_capacity(8 + k.keys.len() * KNOWN_BYTES);
+        bytes.extend(k.since.to_le_bytes());
+        for (key, (combo, [stable, v2])) in &k.keys {
+            bytes.extend(key.to_le_bytes());
+            bytes.extend(combo.to_le_bytes());
+            bytes.extend(stable.to_le_bytes());
+            bytes.extend(v2.to_le_bytes());
+        }
         (known_file(b, &k.account), bytes)
     };
     if let Err(e) = crate::write_file(&file, &bytes).await {
@@ -286,6 +312,12 @@ pub(crate) struct Saved {
     mods: String,
     rate: Option<f64>,
     accuracy: Option<f64>,
+    // the map, speed and mods, hashed: only the best of each goes. 0 for a play without a replay
+    #[serde(default)]
+    combo: u64,
+    // see replays::accuracies
+    #[serde(default)]
+    accuracies: [u32; 2],
     online_id: Option<i64>,
     // the map's id on osu!, none for one never submitted
     #[serde(default)]
@@ -309,12 +341,18 @@ pub(crate) struct Saved {
     osu_score: Option<String>,
 }
 
+// a number this long loses its end in the page
+fn combo_text(combo: u64) -> String {
+    format!("{combo:016x}")
+}
+
 impl Saved {
     fn public(&self) -> Value {
         json!({
             "id": self.id, "client": self.client, "name": self.name, "at": self.at, "map": self.md5,
             "title": self.title, "artist": self.artist, "version": self.version, "keys": self.keys,
             "mods": self.mods, "rate": self.rate, "accuracy": self.accuracy, "missing": self.missing, "refused": self.refused,
+            "combo": combo_text(self.combo), "accuracies": self.accuracies,
             "osu_score": self.osu_score,
             "cover": self.cover.is_some() || self.chart.is_some(), "map_id": self.map_id,
         })
@@ -347,17 +385,21 @@ fn read_replay(file: &Path) -> Option<Saved> {
     let replay = osr::parse_summary(&bytes).ok()?;
     let lazer = replay.lazer_file;
     let (mods, rate) = crate::analysis::replay_mods(&replay, lazer);
+    let md5 = header.beatmap_md5?.to_lowercase();
+    let combo = start_of_hash(&format!("{md5} {}", crate::analysis::replay_combo(&replay, lazer))).max(1);
     Some(Saved {
         // lazer names its files by this, but not every one still matches its name
         id: replays::sha256_hex(&bytes),
         client: if lazer { "lazer" } else { "stable" }.into(),
         name,
         at: header.played_at,
-        md5: header.beatmap_md5?.to_lowercase(),
+        md5,
         replay: file.into(),
         mods,
         rate,
         accuracy: replays::replay_accuracy(&replay, lazer),
+        combo,
+        accuracies: replays::accuracies(&replay),
         online_id: replay.online_id,
         ..Default::default()
     })
@@ -680,11 +722,23 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
     save_known(b).await;
     let list: Vec<Value> = plays.iter().map(Saved::public).collect();
     let mut s = b.st();
+    let site_best = best_known(s.local.known.as_ref(), &plays);
     s.local.plays = plays.into_iter().map(|p| (p.id.clone(), p)).collect();
     s.local.scans += 1;
     let (b2, scan) = (b.clone(), s.local.scans);
     b.spawn(async move { forget_found(&b2, scan).await });
-    Ok(json!({ "plays": list, "found": s.local.found, "unread": s.local.unread, "known": known }))
+    Ok(json!({ "plays": list, "found": s.local.found, "unread": s.local.unread, "known": known, "site_best": site_best }))
+}
+
+// the best accuracies the site has, or had, of the maps, speeds and mods that have plays to send
+fn best_known(known: Option<&Known>, plays: &[Saved]) -> BTreeMap<String, [u32; 2]> {
+    let open: HashSet<u64> = plays.iter().filter(|p| p.missing.is_none()).map(|p| p.combo).collect();
+    let mut best = BTreeMap::new();
+    for (combo, [stable, v2]) in known.into_iter().flat_map(|k| k.keys.values()).filter(|(combo, _)| open.contains(combo)) {
+        let b = best.entry(combo_text(*combo)).or_insert([0; 2]);
+        *b = [b[0].max(*stable), b[1].max(*v2)];
+    }
+    best
 }
 
 // nobody can pick from them once the window is closed
@@ -802,7 +856,7 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
 async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
     let (replay_dir, lazer_files) = (b.replay_dir(), lazer_files(b));
     let (db, songs) = (replay_dir.ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
-    let known: HashSet<u64> = b.st().local.known.as_ref().map(|k| k.keys.clone()).unwrap_or_default();
+    let known: HashSet<u64> = b.st().local.known.as_ref().map(|k| k.keys.keys().copied().collect()).unwrap_or_default();
     let started = std::time::Instant::now();
     let b2 = b.clone();
     let (mut plays, skipped, lazer_maps) = tokio::task::spawn_blocking(move || {
@@ -1846,8 +1900,16 @@ mod tests {
         assert_eq!((&again["known"], &again["found"]["stable"]), (&json!(2), &json!(10)));
         assert_eq!(again["plays"].as_array().unwrap().len(), 8);
         assert!(again["plays"].as_array().unwrap().iter().all(|p| p["missing"] != "tracked" && p["missing"] != "deleted"));
+        // read back from disk, the best of what the site has is still known
+        let of = |title: &str| found.iter().find(|p| p["title"] == title && p["missing"] != "replay").unwrap();
+        b.st().local.known = None;
+        let account = binding(&b.st()).unwrap();
+        load_known(&b, &account).await;
+        let sibling = Saved { combo: u64::from_str_radix(of("tracked")["combo"].as_str().unwrap(), 16).unwrap(), ..Default::default() };
+        let best = best_known(b.st().local.known.as_ref(), &[sibling]);
+        assert_eq!(json!(best), json!({ of("tracked")["combo"].as_str().unwrap(): of("tracked")["accuracies"] }));
         let kept = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("local-known-")).unwrap();
-        assert_eq!(kept.metadata().unwrap().len(), 8 + 3 * 8, "the two, and the copy's file");
+        assert_eq!(kept.metadata().unwrap().len(), 8 + 3 * KNOWN_BYTES as u64, "the two, and the copy's file");
 
         let ids = || found.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let searched = b.st().local.plays.clone();
@@ -2034,7 +2096,7 @@ mod tests {
         let account = Binding { issuer: Value::Null, environment: Value::Null, user_id: Value::Null, installation_id: Value::Null };
         let (first, _) = find(&b).await.unwrap();
         let found = b.st().local.found.clone();
-        b.st().local.known = Some(Known { account: account_key(&account), since: now_ms(), keys: HashSet::new(), changed: false });
+        b.st().local.known = Some(Known { account: account_key(&account), since: now_ms(), keys: HashMap::new(), changed: false });
         for p in &first {
             add_known(&mut b.st().local, &account, p);
         }
