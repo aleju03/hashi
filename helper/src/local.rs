@@ -1027,8 +1027,11 @@ const GIVE_UP_TRIES: u32 = 40;
 const TROUBLE_WAIT_MS: i64 = 30_000;
 const SAVE_EVERY_MS: i64 = 5000;
 const ASK_EVERY_MS: i64 = if cfg!(test) { 20 } else { 1000 };
-// the site goes through them in order: past a few without a result, none after them has one either
+// a site that's asked one by one goes through them in order: past a few without a result, none after
+// them has one either
 const ASK_PAST: usize = 3;
+// calls in a row for the results of many at once
+const ASK_PAGES: i64 = 10;
 const ASK_AGAIN_MS: i64 = if cfg!(test) { 100 } else { 10_000 };
 
 async fn take_step(b: &Arc<Bridge>, item: &mut Item) {
@@ -1172,6 +1175,7 @@ async fn run(b: &Arc<Bridge>, number: u64) {
     // how many go in the next bundle
     let mut together = bundle::FIRST;
     let (mut next_start, mut next_ask, mut ask_at) = (0, 0, 0);
+    let mut asked_pages = 0;
     let mut ask_held = None;
     let (mut saved, mut saved_at) = (None, 0);
     loop {
@@ -1251,10 +1255,23 @@ async fn run(b: &Arc<Bridge>, number: u64) {
             }
         }
         if !matches!(turn, Turn::Wait) && waiting > 0 && now >= next_ask {
-            if let Some((max, every)) = limits.as_ref().and_then(|l| l.status) {
-                next_ask = now + every;
-                let oldest: Vec<(String, String)> = b.st().local.job.iter().flat_map(|j| &j.sent).take(max).cloned().collect();
-                let Some((over, again)) = ask_all(b, &oldest).await else { continue };
+            if let Some((l, (max, every))) = limits.as_ref().and_then(|l| Some((l, l.status?))) {
+                // they don't get their results in the order they went, so all of them are asked about, a few
+                // pages at a time: the calls count toward the same limit as a search's, half of it at most
+                let pages = (every / l.check_every_ms.max(1) as i64 / 2).clamp(1, ASK_PAGES);
+                if ask_at >= waiting {
+                    ask_at = 0;
+                }
+                let page: Vec<(String, String)> = b.st().local.job.iter().flat_map(|j| &j.sent).skip(ask_at).take(max).cloned().collect();
+                asked_pages += 1;
+                let last = ask_at + page.len() >= waiting;
+                if asked_pages >= pages || last {
+                    (asked_pages, next_ask) = (0, now + every);
+                }
+                let Some((over, again)) = ask_all(b, &page).await else {
+                    (asked_pages, next_ask) = (0, now + every);
+                    continue;
+                };
                 for (id, end) in over {
                     if end.0 == "review" {
                         hold(b, &id);
@@ -1265,6 +1282,10 @@ async fn run(b: &Arc<Bridge>, number: u64) {
                 for id in again {
                     send_again(b, &mut alone, id);
                 }
+                // the ones with a result are gone from the list, and the next page moved up by as many
+                let gone = waiting - b.st().local.job.as_ref().map_or(waiting, |j| j.sent.len().min(waiting));
+                // back to the first ones from the end, also with more on their way there
+                ask_at = if last { 0 } else { ask_at + page.len().saturating_sub(gone) };
                 continue;
             }
             next_ask = now + ASK_EVERY_MS;
@@ -1466,8 +1487,9 @@ mod tests {
             fate: HashMap<String, &'static str>,
             reserved: Vec<(String, Value)>,
             limited: bool,
-            // no results yet
+            // no results yet, for all of them or the first few
             slow: bool,
+            stuck: usize,
             completes: usize,
             auto: bool,
             asked_held: usize,
@@ -1515,7 +1537,7 @@ mod tests {
                 assert!((1..=2).contains(&ids.len()));
                 let all: Vec<Value> = ids.iter().map(|id| {
                     let mut r = match s.fate[&md5_of(&s, id.as_str().unwrap())] {
-                        _ if s.slow => json!({ "state": "queued", "review": null, "error": null }),
+                        _ if s.slow || id.as_str().unwrap().parse::<usize>().unwrap() < s.stuck => json!({ "state": "queued", "review": null, "error": null }),
                         "held" => {
                             s.asked_held += 1;
                             json!({ "state": "accepted", "review": if s.asked_held == 1 { "held" } else { "clear" }, "error": null })
@@ -1698,10 +1720,18 @@ mod tests {
         save(&b).await;
         let before = b.st().local.job.take().unwrap();
         assert!(before.results.is_empty());
-        site.lock().unwrap().slow = false;
+        // two pages of two in a row, with the first two plays the last to get their results
+        b.st().caps.as_mut().unwrap()["local_import"]["checks_per_minute"] = json!(240);
+        {
+            let mut s = site.lock().unwrap();
+            (s.slow, s.stuck) = (false, 2);
+        }
         resume(&b).await;
         assert!(b.st().local.job.as_ref().unwrap().paused, "still paused");
         assert!(steer(&b, "resume"));
+        until("the ones past the first two", || b.st().local.job.as_ref().unwrap().results.len() == 3).await;
+        assert_eq!(b.st().local.job.as_ref().unwrap().sent.len(), 2);
+        site.lock().unwrap().stuck = 0;
         until("the rest sent", || !b.st().local.busy()).await;
         {
             let s = b.st();
