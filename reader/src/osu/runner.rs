@@ -76,6 +76,7 @@ pub fn run(
     let mut anchors: Option<patterns::AnchorTable> = None;
     let mut stable_table: Option<offsets::StableTable> = None;
     let mut lazer_attach: Option<lazer::Attach> = None;
+    let mut lost_screen = lazer::lost::LostScreen::default();
     let mut hit_player: Option<u64> = None;
     let mut hit_state = lazer::score::PollState::default();
     let mut replay_state = lazer::score::ReplayPollState::default();
@@ -245,6 +246,7 @@ pub fn run(
                                 None,
                             );
                             lazer_attach = Some(attach);
+                            lost_screen = Default::default();
                             last_scan_fail = None;
                             scan_fail_attempt = 0;
                             gate.on_anchor_resolved(now_ms);
@@ -404,6 +406,7 @@ pub fn run(
             }
         }
 
+        let mut look_again = false;
         {
             let target = attached.as_ref().expect("attached");
             let client = target.client().unwrap_or(Client::Stable);
@@ -418,9 +421,13 @@ pub fn run(
                         // 新一局由 Player/ScoreProcessor/List 指针变化或 `_size` 回退触发 reset。
                         hit_player = None;
                     }
+                    look_again = lost_screen.due(&frame.gaps, std::time::Instant::now());
                     publish_lazer_state(
                         &reader,
                         Some(lazer::Diagnostics {
+                            looked: lost_screen.looked,
+                            moved: lost_screen.moved,
+                            details: lazer::lost::unread_screen(&frame.gaps).map(|_| lazer::lost::details(attach, frame.chain.screen_stack)),
                             gaps: frame.gaps.clone(),
                             chain: Some(frame.chain),
                             ..lazer::Diagnostics::from_attach(attach)
@@ -582,6 +589,18 @@ pub fn run(
                     publish_phase(&reader, Phase::Attaching, None, &format!("reason={detail}"));
                 }
             }
+        }
+        // what's read goes on from the old place until a new one is found
+        if let (true, Some(target), Some(old)) = (look_again, attached.as_ref(), lazer_attach.as_mut()) {
+            regions = scan::RegionCache::new();
+            match lazer::attach(target, &mut regions, lazer::env_table_path(), crate::config::lazer_storage_root()) {
+                Ok(found) => {
+                    lost_screen.moved += u32::from(found.game_base != old.game_base);
+                    *old = found;
+                }
+                Err(reason) => eprintln!("[osu] looked for lazer again, not found: {}", reason.as_str()),
+            }
+            lost_screen.looked_until(std::time::Instant::now());
         }
         // 全量帧 250ms；两次全量帧之间按 100ms 读逐判定事件。
         let next_full = std::time::Instant::now() + TICK;

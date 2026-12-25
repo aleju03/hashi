@@ -1,4 +1,5 @@
 // osu!'s memory, read by the hashi-reader program next to this one. it's a program of its own so that on linux only it needs cap_sys_ptrace, not the app with its webview
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -109,11 +110,17 @@ pub(crate) fn start(b: &Arc<Bridge>) {
     });
 }
 
-// a line for the log whenever it changes: which osu! is read, or why it can't be
+// a line for the log whenever it changes: which osu! is read, or why it or lazer's screen can't be
 #[derive(Default)]
 struct OsuLog {
     said: Option<String>,
     unread_since: Option<Instant>,
+    no_screen_since: Option<Instant>,
+    // the reason said for the screen, its details change with every look
+    no_screen: Option<String>,
+    // lazer screens Hashi has no name for, each said once
+    unknown: HashSet<String>,
+    unknown_since: Option<(String, Instant)>,
 }
 
 impl OsuLog {
@@ -124,11 +131,38 @@ impl OsuLog {
         let game = game.trim_end();
         let line = if msg.get("frame").is_some_and(Value::is_object) {
             self.unread_since = None;
-            format!("reading {game}")
+            let screen = msg.get("screen").filter(|_| s("client") == Some("lazer"));
+            let of = |k: &str| screen.and_then(|x| x.get(k)).and_then(Value::as_str);
+            if let Some(name) = of("unknown") {
+                self.no_screen_since = None;
+                // one passed through isn't worth a line
+                if self.unknown_since.as_ref().is_none_or(|(of, _)| of != name) {
+                    self.unknown_since = Some((name.into(), now));
+                }
+                let long = self.unknown_since.as_ref().is_some_and(|(_, since)| now.duration_since(*since) >= UNREAD_FOR);
+                return (long && self.unknown.insert(name.into())).then(|| format!("{game} is on a screen without a name here ({name})"));
+            }
+            self.unknown_since = None;
+            let count = |k: &str| screen.and_then(|x| x.get(k)).and_then(Value::as_u64).unwrap_or(0);
+            let (looked, moved) = (count("looked"), count("moved"));
+            if let Some(why) = of("unread") {
+                let long = now.duration_since(*self.no_screen_since.get_or_insert(now)) >= UNREAD_FOR;
+                if !long || self.no_screen.as_deref() == Some(why) {
+                    return None;
+                }
+                self.no_screen = Some(why.into());
+                self.said = None;
+                return Some(format!("{game} is read but not its screen, plays can't be seen ({why}; {}; looked again {looked} times)", of("details").unwrap_or("")));
+            }
+            (self.no_screen_since, self.no_screen) = (None, None);
+            match looked {
+                0 => format!("reading {game}"),
+                _ => format!("reading {game}, looked for it again {looked} times, {moved} of them found it somewhere else"),
+            }
         } else {
             match s("reason")? {
                 "process-not-found" => {
-                    *self = Self::default();
+                    *self = Self { unknown: std::mem::take(&mut self.unknown), ..Self::default() };
                     return None;
                 }
                 // logged with its fix
@@ -148,7 +182,7 @@ impl OsuLog {
     }
 }
 
-// { phase, reason, pid, client, version, frame }. true while linux keeps it out
+// { phase, reason, pid, client, version, screen, frame }. true while linux keeps it out
 fn on_line(b: &Arc<Bridge>, exe: &Path, msg: Value) -> bool {
     if let Some(keys) = msg.get("keys") {
         crate::live::on_keys(b, keys);
@@ -220,6 +254,34 @@ mod tests {
         assert_eq!(at(16, read()), None);
         assert_eq!(at(17, json!({ "phase": "waiting", "reason": "process-not-found", "frame": null })), None);
         assert_eq!(at(18, json!({ "phase": "healthy", "client": "stable", "version": null, "frame": {} })).as_deref(), Some("reading osu!stable"));
+    }
+
+    #[test]
+    fn the_log_says_why_lazers_screen_cant_be_read_and_when_it_is_again() {
+        let mut log = OsuLog::default();
+        let start = Instant::now();
+        let mut at = |secs: u64, screen: Value| {
+            log.next(&json!({ "phase": "healthy", "reason": null, "client": "lazer", "version": "1", "screen": screen, "frame": {} }), start + Duration::from_secs(secs))
+        };
+        let lost = |why: &str, looked: u32| json!({ "unread": why, "unknown": null, "details": "live offsets", "looked": looked, "moved": 0 });
+        let fine = |looked: u32, moved: u32| json!({ "unread": null, "unknown": null, "details": null, "looked": looked, "moved": moved });
+        assert_eq!(at(0, lost("read-<ScreenStack>", 0)), None, "it's only starting");
+        assert_eq!(at(7, fine(0, 0)).as_deref(), Some("reading osu!lazer 1"));
+        assert_eq!(at(20, lost("read-<ScreenStack>", 0)), None);
+        assert_eq!(
+            at(31, lost("read-<ScreenStack>", 1)).as_deref(),
+            Some("osu!lazer 1 is read but not its screen, plays can't be seen (read-<ScreenStack>; live offsets; looked again 1 times)")
+        );
+        assert_eq!(at(60, lost("read-<ScreenStack>", 2)), None, "said once");
+        assert_eq!(at(61, lost("read-Stack._size", 2)).map(|l| l.contains("read-Stack._size")), Some(true), "another reason is news");
+        assert_eq!(at(90, fine(3, 1)).as_deref(), Some("reading osu!lazer 1, looked for it again 3 times, 1 of them found it somewhere else"));
+        assert_eq!(at(91, fine(3, 1)), None);
+        let unknown = json!({ "unread": null, "unknown": "osu.Game.Screens.X", "details": "", "looked": 3, "moved": 1 });
+        assert_eq!(at(92, unknown.clone()), None, "it may be passing by");
+        assert_eq!(at(93, fine(3, 1)), None);
+        assert_eq!(at(94, unknown.clone()), None);
+        assert_eq!(at(104, unknown.clone()).as_deref(), Some("osu!lazer 1 is on a screen without a name here (osu.Game.Screens.X)"));
+        assert_eq!(at(120, unknown), None, "each once");
     }
 
     #[test]

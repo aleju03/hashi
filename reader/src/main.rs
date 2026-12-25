@@ -1,5 +1,5 @@
 // the reader as a program of its own, which Hashi runs. it prints a JSON line each time what osu!
-// shows changes, and one a second while nothing does: { phase, reason, pid, client, version, frame }, frame in the
+// shows changes, and one a second while nothing does: { phase, reason, pid, client, version, screen, frame }, frame in the
 // shape tosu's websocket sent. the play's key presses go on lines of their own, { keys: { reset,
 // frames: [[time, keys], ...] } }, reset when they start over. it leaves once its stdin closes. on linux only this file needs
 // cap_sys_ptrace, not the app with its webview
@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use osu_reader::osu::lazer::lost;
 use osu_reader::osu::lazer::score::{HitEventLog, ReplayFrameLog};
 use osu_reader::osu::model::{Client, Hits, Snapshot};
 use serde_json::{json, Value};
@@ -57,7 +58,12 @@ fn main() {
             _ => None,
         };
         let ett = etterna.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "client": state.client, "version": state.version, "frame": frame, "etterna": ett }).to_string();
+        let screen = state.lazer.as_ref().map(|l| {
+            let why = lost::unread_screen(&l.gaps);
+            let unknown = why.and_then(lost::unknown_screen);
+            json!({ "unread": why.filter(|_| unknown.is_none()), "unknown": unknown, "details": l.details, "looked": l.looked, "moved": l.moved })
+        });
+        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "client": state.client, "version": state.version, "screen": screen, "frame": frame, "etterna": ett }).to_string();
         let keys = presses.drain();
         let keys = (keys.reset || !keys.frames.is_empty()).then(|| {
             let frames: Vec<_> = keys.frames.iter().map(|f| json!([f.time, f.keys])).collect();
