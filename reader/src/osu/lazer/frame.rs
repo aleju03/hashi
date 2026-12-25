@@ -577,8 +577,34 @@ fn field_i32(
 // where the last game object was found: a restarted lazer puts it in about the same place
 static LAST_FOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-// region by region in address order, that one first, stopping once `found` takes what's been hit:
-// the whole of lazer's memory is over a GB and its game object sits early in it
+const PIECE: usize = 16 << 20;
+const HEAP_PAGE: usize = 1 << 30;
+
+// memory in the order the game object is likely in, in pieces so a hit ends it soon. lazer's garbage
+// collector takes memory a page of 1 GB at a time and puts what lives long at its end, so the game is
+// at the end of the first one, behind everything else in it. torii's isn't the same collector
+fn search_order(regions: &[crate::osu::scan::Region], pattern_len: usize, last: usize, from_end: bool) -> Vec<crate::osu::scan::Region> {
+    let mut pieces = Vec::new();
+    for region in regions {
+        let end = region.base + region.size;
+        let mut base = region.base;
+        while base < end {
+            let next = ((base / PIECE + 1) * PIECE).min(end);
+            // a match can go on into the next piece
+            let size = (next + pattern_len.saturating_sub(1)).min(end) - base;
+            pieces.push(crate::osu::scan::Region { base, size });
+            base = next;
+        }
+    }
+    pieces.sort_by_key(|p| {
+        let within = if from_end { usize::MAX - p.base } else { p.base };
+        (!(p.base..p.base + p.size).contains(&last), p.base / HEAP_PAGE, within)
+    });
+    pieces
+}
+
+// piece by piece, the one it was last found in first, stopping once `found` takes what's been hit:
+// the whole of lazer's memory is over a GB
 #[cfg(any(windows, target_os = "linux"))]
 pub fn scan_markers(
     target: &crate::osu::win::Target,
@@ -601,8 +627,7 @@ pub fn scan_markers(
         // many containers aren't the game's, or not in it any more
         let limit = if text == MARKER_PATTERN { limit } else { limit.max(DRAW_SIZE_HIT_LIMIT) };
         for mask in crate::osu::FILTER_READY {
-            let mut list = target.regions_cached(regions, *mask, crate::osu::REGION_LIMIT).to_vec();
-            list.sort_by_key(|r| (!(r.base..r.base + r.size).contains(&last), r.base));
+            let list = search_order(&target.regions_cached(regions, *mask, crate::osu::REGION_LIMIT), pattern.len(), last, !is_torii(&target.image_path));
             let mut hits = Vec::new();
             let mut resolved = false;
             for region in &list {
@@ -1489,6 +1514,28 @@ mod tests {
     }
 
     // ---- `mods` 表段读取（2026-10-20 活体布局的合成镜像） ----
+
+    #[test]
+    fn the_search_starts_at_the_end_of_the_first_heap_page() {
+        use crate::osu::scan::Region;
+        const MB: usize = 1 << 20;
+        let regions = [Region { base: 0x40000000, size: HEAP_PAGE + 40 * MB }, Region { base: 0x10000, size: 4096 }];
+        let order = search_order(&regions, 12, 0, true);
+        assert_eq!(order[0].base, 0x10000);
+        assert_eq!((order[1].base, order[1].size), (0x7F000000, PIECE + 11));
+        assert!((order[1].base..order[1].base + order[1].size).contains(&0x7FA597F8));
+        assert_eq!(order[64].base, 0x40000000);
+        // the last one has nothing after it to go on into
+        assert_eq!((order[65].base, order[65].size), (0x82000000, 8 * MB));
+        // every byte once, but for what a match can go on into
+        let mut pieces = order.clone();
+        pieces.sort_by_key(|p| p.base);
+        assert!(pieces[1..].windows(2).all(|p| p[0].base + p[0].size == p[1].base + 11));
+        assert_eq!(pieces.iter().map(|p| p.size).sum::<usize>(), HEAP_PAGE + 40 * MB + 4096 + 11 * (pieces.len() - 2));
+        // where it was last time comes before all that
+        assert_eq!(search_order(&regions, 12, 0x5000_1234, true)[0].base, 0x50000000);
+        assert_eq!(search_order(&regions, 12, 0, false)[1].base, 0x40000000);
+    }
 
     struct Mem {
         base: u64,
