@@ -877,6 +877,8 @@ const LIVE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const LIVE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 // the types a play's judgements are read by load as the first one starts
 const LIVE_RETRY_PLAYING: std::time::Duration = std::time::Duration::from_secs(2);
+// and the one the screens are listed in, as lazer starts. no play is seen until it's there
+const LIVE_RETRY_SCREENS: std::time::Duration = std::time::Duration::from_secs(1);
 
 // what's missing can't be compared by name: a section stops at its first missing type, and names
 // the next one once that's found
@@ -902,8 +904,14 @@ fn fill_live(attach: &mut Attach, target: &crate::osu::win::Target) {
     }
     let Ok(live) = super::layout::live_table(source, &attach.modules, attach.game_base, template, &attach.target) else { return };
     if !adds(&attach.table, &attach.live_missing, &live.table, &live.missing) || table_probe(source, &live.table, attach.game_base).is_err() {
-        let waiting = attach.playing && attach.table.score().is_none();
-        attach.live_wait = (attach.live_wait * 2).min(if waiting { LIVE_RETRY_PLAYING } else { LIVE_RETRY_MAX });
+        let longest = if !attach.has_screens() {
+            LIVE_RETRY_SCREENS
+        } else if attach.playing && attach.table.score().is_none() {
+            LIVE_RETRY_PLAYING
+        } else {
+            LIVE_RETRY_MAX
+        };
+        attach.live_wait = (attach.live_wait * 2).min(longest);
         return;
     }
     crate::server::log::log_at(

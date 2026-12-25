@@ -83,6 +83,13 @@ pub struct Attach {
     pub playing: bool,
 }
 
+impl Attach {
+    // the type that lists them is loaded with the first one
+    pub fn has_screens(&self) -> bool {
+        Resolved::from_table(&self.table).screen_stack_array.is_ok()
+    }
+}
+
 /// 逐帧诊断。
 #[derive(Clone, Debug, Default)]
 pub struct Diagnostics {
