@@ -43,10 +43,20 @@ pub(crate) struct Local {
 struct Known {
     account: String,
     since: i64,
-    // (combo, accuracies), or the site's best of a map would be gone from the next search and its second
-    // best look like the best. Both 0 for a copy
-    keys: HashMap<u64, (u64, [u32; 2])>,
+    keys: HashMap<u64, KnownPlay>,
     changed: bool,
+}
+
+// all 0 for a copy
+#[derive(Clone, Copy, Default, PartialEq)]
+struct KnownPlay {
+    // these two, or the site's best of a map would be gone from the next search and its second best look
+    // like the best
+    combo: u64,
+    accuracies: [u32; 2],
+    // for one made in lazer, see leave_out_converted. 0 for stable's
+    original: u64,
+    at: i64,
 }
 
 const KNOWN_FOR_MS: i64 = 30 * 24 * 3600 * 1000;
@@ -69,11 +79,11 @@ fn account_key(a: &Binding) -> String {
 }
 
 fn known_file(b: &Bridge, account: &str) -> PathBuf {
-    b.env.data_dir.join(format!("local-known-{account}.dat"))
+    b.env.data_dir.join(format!("local-known-{account}.plays"))
 }
 
-// a play in that file: key, combo and both accuracies
-const KNOWN_BYTES: usize = 24;
+// a play in that file: key, combo, both accuracies, original and its time
+const KNOWN_BYTES: usize = 40;
 
 // the account's list, read in if it isn't already
 async fn load_known(b: &Arc<Bridge>, account: &Binding) {
@@ -82,15 +92,17 @@ async fn load_known(b: &Arc<Bridge>, account: &Binding) {
         return;
     }
     let file = known_file(b, &account);
-    // 1.3's, without the accuracies
-    let _ = tokio::fs::remove_file(file.with_extension("bin")).await;
+    // 1.3's, without the accuracies, and 1.3.2's, with stable's copies of lazer plays among the best
+    for old in ["bin", "dat"] {
+        let _ = tokio::fs::remove_file(file.with_extension(old)).await;
+    }
     let bytes = tokio::fs::read(file).await.unwrap_or_default();
     let since = bytes.get(..8).and_then(|s| s.try_into().ok()).map(i64::from_le_bytes).filter(|at| now_ms() - at < KNOWN_FOR_MS);
     let keys = match since {
         Some(_) => bytes[8..].as_chunks::<KNOWN_BYTES>().0.iter().map(|k| {
             let long = |at: usize| u64::from_le_bytes(k[at..at + 8].try_into().unwrap());
             let short = |at: usize| u32::from_le_bytes(k[at..at + 4].try_into().unwrap());
-            (long(0), (long(8), [short(16), short(20)]))
+            (long(0), KnownPlay { combo: long(8), accuracies: [short(16), short(20)], original: long(24), at: long(32) as i64 })
         }).collect(),
         None => HashMap::new(),
     };
@@ -104,8 +116,9 @@ fn add_known(local: &mut Local, account: &Binding, p: &Saved) {
     if p.combo == 0 {
         return;
     }
-    let of = p.key.map(|key| (key, (p.combo, p.accuracies)));
-    for (key, play) in of.into_iter().chain(p.copies.iter().map(|c| (c | COPY, (0, [0; 2])))) {
+    let original = if p.client == "lazer" { p.whose() } else { 0 };
+    let of = p.key.map(|key| (key, KnownPlay { combo: p.combo, accuracies: p.accuracies, original, at: p.at }));
+    for (key, play) in of.into_iter().chain(p.copies.iter().map(|c| (c | COPY, KnownPlay::default()))) {
         k.changed |= k.keys.insert(key, play) != Some(play);
     }
 }
@@ -119,11 +132,13 @@ async fn save_known(b: &Arc<Bridge>) {
         k.changed = false;
         let mut bytes = Vec::with_capacity(8 + k.keys.len() * KNOWN_BYTES);
         bytes.extend(k.since.to_le_bytes());
-        for (key, (combo, [stable, v2])) in &k.keys {
+        for (key, KnownPlay { combo, accuracies: [stable, v2], original, at }) in &k.keys {
             bytes.extend(key.to_le_bytes());
             bytes.extend(combo.to_le_bytes());
             bytes.extend(stable.to_le_bytes());
             bytes.extend(v2.to_le_bytes());
+            bytes.extend(original.to_le_bytes());
+            bytes.extend(at.to_le_bytes());
         }
         (known_file(b, &k.account), bytes)
     };
@@ -347,6 +362,11 @@ fn combo_text(combo: u64) -> String {
 }
 
 impl Saved {
+    // the map and who played it
+    fn whose(&self) -> u64 {
+        start_of_hash(&format!("{} {}", self.md5, self.name.to_lowercase())).max(1)
+    }
+
     fn public(&self) -> Value {
         json!({
             "id": self.id, "client": self.client, "name": self.name, "at": self.at, "map": self.md5,
@@ -557,6 +577,40 @@ fn read_replays(b: &Arc<Bridge>, files: &[ReplayFile], stable: usize) -> Vec<Sav
     kept
 }
 
+const SAME_PLAY_MS: i64 = 1000;
+
+// lazer saves a play for stable with only the mods stable has: any DT or HT speed becomes the usual one
+// and DC is gone, so the copy looks like another play, at a speed it wasn't played at. `known` are the
+// lazer plays the site has. The ones left out
+fn leave_out_converted(plays: &mut Vec<Saved>, known: &[(u64, i64)]) -> Vec<Saved> {
+    let mut originals: HashMap<u64, Vec<(i64, Option<usize>)>> = HashMap::new();
+    for (whose, at) in known {
+        originals.entry(*whose).or_default().push((*at, None));
+    }
+    for (i, p) in plays.iter().enumerate().filter(|(_, p)| p.client == "lazer") {
+        originals.entry(p.whose()).or_default().push((p.at, Some(i)));
+    }
+    if originals.is_empty() {
+        return vec![];
+    }
+    // play → the lazer one it's a copy of, None when that's only known
+    let of: HashMap<usize, Option<usize>> = plays
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.client != "lazer")
+        .filter_map(|(i, p)| Some((i, originals.get(&p.whose())?.iter().find(|(at, _)| (at - p.at).abs() <= SAME_PLAY_MS)?.1)))
+        .collect();
+    for (copy, original) in &of {
+        if let Some(original) = original {
+            let files: Vec<u64> = plays[*copy].key.into_iter().chain(plays[*copy].copies.iter().copied()).collect();
+            plays[*original].copies.extend(files);
+        }
+    }
+    let (left, kept) = std::mem::take(plays).into_iter().enumerate().partition::<Vec<_>, _>(|(i, _)| of.contains_key(i));
+    *plays = kept.into_iter().map(|(_, p)| p).collect();
+    left.into_iter().map(|(_, p)| p).collect()
+}
+
 struct Chart {
     mania: bool,
     artist: String,
@@ -734,7 +788,7 @@ pub(crate) async fn scan(b: &Arc<Bridge>) -> Result<Value, String> {
 fn best_known(known: Option<&Known>, plays: &[Saved]) -> BTreeMap<String, [u32; 2]> {
     let open: HashSet<u64> = plays.iter().filter(|p| p.missing.is_none()).map(|p| p.combo).collect();
     let mut best = BTreeMap::new();
-    for (combo, [stable, v2]) in known.into_iter().flat_map(|k| k.keys.values()).filter(|(combo, _)| open.contains(combo)) {
+    for KnownPlay { combo, accuracies: [stable, v2], .. } in known.into_iter().flat_map(|k| k.keys.values()).filter(|p| open.contains(&p.combo)) {
         let b = best.entry(combo_text(*combo)).or_insert([0; 2]);
         *b = [b[0].max(*stable), b[1].max(*v2)];
     }
@@ -856,7 +910,11 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
 async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
     let (replay_dir, lazer_files) = (b.replay_dir(), lazer_files(b));
     let (db, songs) = (replay_dir.ancestors().nth(2).map(|game| game.join("osu!.db")), b.songs_dir());
-    let known: HashSet<u64> = b.st().local.known.as_ref().map(|k| k.keys.keys().copied().collect()).unwrap_or_default();
+    let (known, known_lazer): (HashSet<u64>, Vec<(u64, i64)>) = {
+        let s = b.st();
+        let keys = s.local.known.as_ref().map(|k| &k.keys);
+        (keys.into_iter().flat_map(|k| k.keys().copied()).collect(), keys.into_iter().flat_map(|k| k.values()).filter(|p| p.original != 0).map(|p| (p.original, p.at)).collect())
+    };
     let started = std::time::Instant::now();
     let b2 = b.clone();
     let (mut plays, skipped, lazer_maps) = tokio::task::spawn_blocking(move || {
@@ -905,6 +963,17 @@ async fn find(b: &Arc<Bridge>) -> Result<(Vec<Saved>, usize), String> {
             let more: Vec<Saved> = stable_without_replay(&replay_dir, &names).into_iter().filter(|p| ids.insert(p.id.clone())).collect();
             *b2.st().local.found.entry("stable".into()).or_default() += more.len();
             plays.extend(more);
+        }
+        let converted = leave_out_converted(&mut plays, &known_lazer);
+        if !converted.is_empty() {
+            log!("local plays: {} left out, stable's copies of lazer plays", converted.len());
+            let mut s = b2.st();
+            for p in &converted {
+                let client = if p.missing.is_some() || p.replay.starts_with(&replay_dir) { "stable" } else { "lazer" };
+                if let Some(n) = s.local.found.get_mut(client) {
+                    *n = n.saturating_sub(1);
+                }
+            }
         }
         b2.st().local.doing = Some("maps");
         Ok::<_, String>((plays, skipped[0] + skipped[1], lazer_maps))
@@ -1588,6 +1657,8 @@ async fn run(b: &Arc<Bridge>, number: u64) {
 mod tests {
     use super::*;
 
+    const AT: i64 = 1_700_000_000_000;
+
     fn text(out: &mut Vec<u8>, s: &str) {
         out.push(0x0b);
         out.push(s.len() as u8);
@@ -1614,6 +1685,97 @@ mod tests {
 
     fn file_name(md5: &str, at_ms: i64) -> String {
         format!("{md5}-{}.osr", (at_ms + 11_644_473_600_000) * 10_000)
+    }
+
+    fn saved(client: &str, name: &str, at: i64, key: u64) -> Saved {
+        Saved { id: format!("{client}{key}"), client: client.into(), name: name.into(), md5: "ab".repeat(16), at, key: Some(key), combo: key, ..Default::default() }
+    }
+
+    #[test]
+    fn stables_copies_of_lazer_plays_are_left_out() {
+        let ids = |plays: &[Saved]| plays.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let mut other_map = saved("stable", "someone", AT, 6);
+        other_map.md5 = "cd".repeat(16);
+        let mut plays = vec![
+            // stable keeps the time to the second or so
+            saved("stable", "Someone", AT - 400, 1),
+            saved("stable", "someone", AT + 60_000, 2),
+            // someone else's play of the same match
+            saved("stable", "another", AT, 3),
+            saved("lazer", "someone", AT, 4),
+            other_map,
+            saved("lazer", "someone", AT + 120_000, 7),
+        ];
+        // stable's, taken over by lazer too
+        plays[0].copies = vec![5];
+        let left = leave_out_converted(&mut plays, &[]);
+        assert_eq!(ids(&left), ["stable1"]);
+        assert_eq!(ids(&plays), ["stable2", "stable3", "lazer4", "stable6", "lazer7"]);
+        assert_eq!(plays[2].copies, [1, 5], "known with it once it's sent");
+
+        // the lazer one is on the site already, so it isn't read again
+        let whose = saved("lazer", "someone", AT, 4).whose();
+        let mut plays = vec![saved("stable", "someone", AT, 1), saved("stable", "someone", AT + 60_000, 2)];
+        assert_eq!(ids(&leave_out_converted(&mut plays, &[(whose, AT)])), ["stable1"]);
+        assert_eq!(ids(&plays), ["stable2"]);
+        assert!(leave_out_converted(&mut plays, &[]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_search_lists_the_lazer_play_and_not_stables_copy() {
+        let root = std::env::temp_dir().join(format!("hashi-converted-{}", uuid::Uuid::new_v4()));
+        let replays_dir = root.join("Data/r");
+        std::fs::create_dir_all(&replays_dir).unwrap();
+        std::fs::create_dir_all(root.join("Songs")).unwrap();
+        let md5 = "ab".repeat(16);
+        let write = |name: &str, version: i32, at: i64| {
+            let mut osr = header(&md5, "someone", at);
+            osr[1..5].copy_from_slice(&version.to_le_bytes());
+            osr.extend(4i32.to_le_bytes());
+            osr.extend([1, 2, 3, 4]);
+            osr.extend(77i64.to_le_bytes());
+            std::fs::write(replays_dir.join(name), osr).unwrap();
+        };
+        write("original.osr", 30_000_016, AT);
+        write("converted.osr", 20_250_101, AT);
+        write("stable.osr", 20_250_101, AT + 60_000);
+        let (b, dir) = crate::auth::tests::test_bridge("http://127.0.0.1:1");
+        b.st().reader.stable_dirs = Some((root.clone(), root.join("Songs")));
+        b.st().reader.lazer_files_dir = root.join("nowhere");
+        let (plays, _) = find(&b).await.unwrap();
+        let mut found: Vec<_> = plays.iter().map(|p| (p.client.as_str(), p.at, p.copies.len())).collect();
+        found.sort_unstable();
+        assert_eq!(found, [("lazer", AT, 1), ("stable", AT + 60_000, 0)]);
+        assert_eq!(b.st().local.found["stable"], 2);
+        for d in [root, dir] {
+            std::fs::remove_dir_all(d).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn lazer_plays_sent_before_are_still_told_by_their_copies() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://127.0.0.1:1");
+        b.st().config.connection = Some(Default::default());
+        let account = binding(&b.st()).unwrap();
+        let file = known_file(&b, &account_key(&account));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file.with_extension("dat"), b"1.3.2's").unwrap();
+        load_known(&b, &account).await;
+        assert!(!file.with_extension("dat").exists());
+        for p in [saved("lazer", "someone", AT, 4), saved("stable", "someone", AT + 5000, 8)] {
+            add_known(&mut b.st().local, &account, &p);
+        }
+        save_known(&b).await;
+        b.st().local.known = None;
+        load_known(&b, &account).await;
+        {
+            let s = b.st();
+            let keys = &s.local.known.as_ref().unwrap().keys;
+            let lazer = keys[&4];
+            assert_eq!((lazer.combo, lazer.original, lazer.at), (4, saved("lazer", "someone", AT, 4).whose(), AT));
+            assert_eq!((keys[&8].combo, keys[&8].original), (8, 0));
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1706,7 +1868,6 @@ mod tests {
         use std::sync::Mutex;
 
         let body = |v: Value| v.to_string();
-        const AT: i64 = 1_700_000_000_000;
         #[derive(Default)]
         struct Site {
             // by md5: what becomes of the play

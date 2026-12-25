@@ -5,7 +5,8 @@
     "changes": [
       { "kind": "new", "text": "Added automatic reconnect to lazer" },
       { "kind": "new", "text": "Improved lazer detection" },
-      { "kind": "fixed", "text": "Fixed lazer multiplayer showing as Unknown" }
+      { "kind": "fixed", "text": "Fixed lazer multiplayer showing as Unknown" },
+      { "kind": "fixed", "text": "Fixed local lazer plays also being sent from stable with the wrong rate" }
     ]
   },
   {
