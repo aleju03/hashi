@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.3.4",
+    "date": "2026-12-26",
+    "changes": [
+      { "kind": "new", "text": "Faster score submission" },
+      { "kind": "new", "text": "Better lazer detection, with automatic reconnect" },
+      { "kind": "fixed", "text": "Fixed multiplayer showing as Unknown" },
+      { "kind": "fixed", "text": "Fixed some finished plays not being detected" },
+      { "kind": "fixed", "text": "Fixed some local plays being sent twice, once with the wrong rate" }
+    ]
+  },
+  {
     "version": "1.3.2",
     "date": "2026-12-23",
     "changes": [
