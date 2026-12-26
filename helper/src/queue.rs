@@ -265,10 +265,19 @@ fn state_of(receipt: &Value) -> &str {
     receipt.get("state").and_then(Value::as_str).unwrap_or("")
 }
 
+const FIRST_POLL_MS: i64 = 1000;
+
 fn new_poll(item: &mut Item) {
     item.phase = "poll".into();
-    item.poll_delay = Some(2000);
-    item.next_attempt_at = now_ms() + 1000;
+    item.poll_delay = Some(FIRST_POLL_MS);
+    item.next_attempt_at = now_ms() + FIRST_POLL_MS;
+}
+
+// most plays are done within seconds, so close together at first
+fn next_poll_delay(last: Option<i64>, state: &str) -> i64 {
+    // deferred retries are 1-16 min apart
+    let cap = if state == "deferred" { 60_000 } else { 30_000 };
+    ((last.unwrap_or(FIRST_POLL_MS) as f64 * 1.3).round() as i64).min(cap)
 }
 
 // reserving again is idempotent, so always start from the current receipt
@@ -564,9 +573,7 @@ async fn poll(b: &Arc<Bridge>, item: &mut Item) -> Result<(), Fail> {
         item.next_attempt_at = now_ms();
         return Ok(());
     }
-    // deferred retries are 1-16 min apart
-    let cap = if state == "deferred" { 60_000 } else { 30_000 };
-    let delay = ((item.poll_delay.unwrap_or(2000) as f64 * 1.6).round() as i64).min(cap);
+    let delay = next_poll_delay(item.poll_delay, &state);
     item.poll_delay = Some(delay);
     item.next_attempt_at = now_ms() + delay;
     Ok(())
@@ -782,6 +789,19 @@ pub(crate) fn takes_new_plays(b: &Arc<Bridge>) -> bool {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn polls_soon_then_backs_off() {
+        let (mut at, mut last, mut asked) = (super::FIRST_POLL_MS, super::FIRST_POLL_MS, vec![super::FIRST_POLL_MS]);
+        for _ in 0..19 {
+            last = super::next_poll_delay(Some(last), "analyzing");
+            at += last;
+            asked.push(at);
+        }
+        assert_eq!(asked[..5], [1000, 2300, 3990, 6187, 9043]);
+        assert_eq!(last, 30_000);
+        assert_eq!(super::next_poll_delay(Some(59_000), "deferred"), 60_000);
+    }
 
     #[test]
     fn upload_paths() {
