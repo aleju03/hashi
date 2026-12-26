@@ -23,6 +23,7 @@ pub mod mods;
 pub mod osr;
 pub mod layout;
 pub mod frame;
+pub mod lost;
 
 pub use fields::*;
 pub use source::*;

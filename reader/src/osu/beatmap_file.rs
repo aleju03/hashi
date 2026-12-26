@@ -148,6 +148,8 @@ pub struct BeatmapFile {
     pub background: Option<String>,
     /// `[General] AudioFilename`（C2：`files.audio` 的来源）。
     pub audio: Option<String>,
+    // a mania map's columns with at least one note
+    pub columns_used: usize,
 }
 
 impl BeatmapFile {
@@ -386,6 +388,11 @@ pub fn parse(text: &str) -> BeatmapFile {
         out.slider_multiplier = value;
     }
     out.first_last = compute_first_last(&raw_objects, &out.timing_points, out.slider_multiplier);
+    if let Some(keys) = out.header.circle_size.map(|cs| cs.round() as i64).filter(|k| out.is_mania() && *k > 0) {
+        // as lazer puts a note in a column
+        let column = |x: f64| ((x * keys as f64 / 512.0).floor() as i64).clamp(0, keys - 1);
+        out.columns_used = raw_objects.iter().map(|o| column(o.x)).collect::<std::collections::HashSet<_>>().len();
+    }
     out.slider_coverage = Some(if out.first_last.sliders == 0 {
         SliderCoverage::None
     } else if out.first_last.sliders_uncomputed == 0 {
@@ -896,3 +903,14 @@ fn catmull_point(p1: Point, p2: Point, t1: Point, t2: Point, t: f64) -> Point {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn columns_without_notes_are_left_out() {
+        let map = |objects: &str| format!("osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\n[HitObjects]\n{objects}");
+        let file = super::parse(&map("64,192,1000,1,0\n64,192,1500,128,0,2000:0\n448,192,1200,1,0\n511,192,1300,1,0\n"));
+        assert_eq!((file.first_last.object_count, file.columns_used), (4, 2));
+        assert_eq!(super::parse(&map("")).columns_used, 0);
+    }
+}

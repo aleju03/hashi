@@ -83,6 +83,13 @@ pub struct Attach {
     pub playing: bool,
 }
 
+impl Attach {
+    // the type that lists them is loaded with the first one
+    pub fn has_screens(&self) -> bool {
+        Resolved::from_table(&self.table).screen_stack_array.is_ok()
+    }
+}
+
 /// 逐帧诊断。
 #[derive(Clone, Debug, Default)]
 pub struct Diagnostics {
@@ -96,6 +103,10 @@ pub struct Diagnostics {
     pub chain: Option<ChainAddrs>,
     pub modules: Option<usize>,
     pub gaps: Vec<String>,
+    // times the game was looked for again for its screen, and was somewhere else
+    pub looked: u32,
+    pub moved: u32,
+    pub details: Option<String>,
 }
 
 impl Diagnostics {
@@ -111,6 +122,7 @@ impl Diagnostics {
             chain: None,
             modules: Some(attach.modules.len()),
             gaps: Vec::new(),
+            ..Default::default()
         }
     }
 

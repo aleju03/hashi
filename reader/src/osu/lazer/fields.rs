@@ -56,11 +56,18 @@ pub const SCREEN_STATE_MAP: &[(&str, &str)] = &[
 pub const ONLINE_PLAY_SCREENS: &[&str] = &["osu.Game.Screens.OnlinePlay.Multiplayer.Multiplayer", "osu.Game.Screens.OnlinePlay.Playlists.Playlists"];
 pub const ONLINE_PLAY_SCREEN: &str = "osu.Game.Screens.OnlinePlay.OnlinePlayScreen";
 
+// the room list, a room, its song select and its results, quick play's included
+const MULTIPLAYER_SCREENS: &[&str] = &["osu.Game.Screens.OnlinePlay.Multiplayer.", "osu.Game.Screens.OnlinePlay.Matchmaking."];
+// around the main menu as lazer opens and again as it closes, the intro picked in its settings or the season's
+const INTRO_SCREENS: &[&str] = &["osu.Game.Screens.Loader", "osu.Game.Screens.Menu.Intro", "osu.Game.Seasonal.Intro"];
+
 pub fn screen_state_for(type_name: &str) -> Option<&'static str> {
     SCREEN_STATE_MAP
         .iter()
         .find(|(screen, _)| *screen == type_name)
         .map(|(_, state)| *state)
+        .or_else(|| MULTIPLAYER_SCREENS.iter().any(|space| type_name.starts_with(space)).then_some("lobby"))
+        .or_else(|| INTRO_SCREENS.iter().any(|start| type_name.starts_with(start)).then_some("menu"))
 }
 
 pub const LIVE_TIME_MAX_MS: f64 = 86_400_000.0;
@@ -177,4 +184,28 @@ pub fn missing_table_degraded_fields() -> Vec<String> {
         .iter()
         .map(|field| (*field).to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rooms_screens_are_multiplayer_and_its_plays_plays() {
+        let at = |name: &str| screen_state_for(&format!("osu.Game.Screens.OnlinePlay.{name}"));
+        for screen in ["Multiplayer.Multiplayer", "Multiplayer.MultiplayerLoungeSubScreen", "Multiplayer.MultiplayerMatchSubScreen", "Multiplayer.MultiplayerMatchSongSelect", "Matchmaking.Queue.ScreenQueue"] {
+            assert_eq!(at(screen), Some("lobby"), "{screen}");
+        }
+        assert_eq!(at("Multiplayer.MultiplayerPlayer"), Some("play"));
+        assert_eq!(at("Multiplayer.MultiplayerPlayerLoader"), Some("play"));
+        assert_eq!(at("Playlists.PlaylistsSongSelect"), None);
+        assert_eq!(screen_state_for("osu.Game.Screens.Select.SoloSongSelect"), Some("selectPlay"));
+    }
+
+    #[test]
+    fn opening_and_closing_lazer_is_the_main_menu() {
+        for screen in ["Screens.Loader", "Screens.Menu.IntroTriangles", "Seasonal.IntroChristmas", "Screens.Menu.MainMenu"] {
+            assert_eq!(screen_state_for(&format!("osu.Game.{screen}")), Some("menu"), "{screen}");
+        }
+    }
 }

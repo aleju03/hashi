@@ -37,6 +37,11 @@ pub(crate) struct LastPlay {
     cover: Option<Cover>,
     // past the last note: quitting partway saves no score
     completed: bool,
+    // read from its start to well into it, enough once lazer shows its results
+    through: bool,
+    // where it was last read, for the log of one that isn't counted: the song's time, the last note's
+    // and the judgements
+    read: (f64, f64, Option<(u64, u64)>),
     started_at: i64,
     // the play's accuracy by column and hand so far
     live: Option<Value>,
@@ -120,6 +125,10 @@ pub(crate) struct ReaderState {
     // so play that doesn't is something else: torii's song select preview, a moment of play on
     // lazer's results
     saw_start: bool,
+    // the attempt was read with notes left: the judgements of the one before stay up while the next loads
+    saw_unjudged: bool,
+    // how far into the song the attempt was read
+    furthest: f64,
     results_left_at: i64,
     play_started_at: i64,
     pending_finish: Option<PendingFinish>,
@@ -170,6 +179,8 @@ impl ReaderState {
             replay: false,
             torii: false,
             saw_start: false,
+            saw_unjudged: false,
+            furthest: 0.0,
             results_left_at: 0,
             play_started_at: 0,
             pending_finish: None,
@@ -604,6 +615,23 @@ pub(crate) fn mods_name(mods: &Value) -> String {
     mods.get("name").and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+// how many of a lazer play's judgements are in, and how many there will be
+fn lazer_judgements(raw: &Value, mods: &Value) -> Option<(u64, u64)> {
+    let mods = mods_name(mods);
+    let has = |m: &[u8]| mods.as_bytes().chunks(2).any(|x| x == m);
+    // these two change how many
+    let of = if has(b"IN") {
+        "invert"
+    } else if has(b"HO") {
+        "holdOff"
+    } else {
+        "all"
+    };
+    let all = raw.pointer(&format!("/beatmap/stats/judgements/{of}")).and_then(Value::as_u64).filter(|n| *n > 0)?;
+    let columns = raw.pointer("/play/columns").and_then(Value::as_array);
+    Some((columns.into_iter().flatten().filter_map(Value::as_array).flatten().filter_map(Value::as_u64).sum(), all))
+}
+
 fn is_mania(mode: &Value) -> bool {
     mode.get("number").and_then(Value::as_i64) == Some(3)
         || mode.get("name").and_then(Value::as_str).is_some_and(|n| n.to_lowercase().contains("mania"))
@@ -842,14 +870,27 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
                 t.play_started_at = now_ms();
                 t.torii = client == "lazer" && t.lazer_files_dir.parent().is_some_and(crate::lazer::is_torii);
                 t.saw_start = false;
+                t.saw_unjudged = false;
+                t.furthest = 0.0;
             }
             let null = Value::Null;
             let bm = raw.get("beatmap").unwrap_or(&null);
             let g = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
             let files = raw.get("files").unwrap_or(&null);
             let at = |k: &str| bm.pointer(&format!("/time/{k}")).and_then(Value::as_f64).unwrap_or(0.0);
-            let at_start = at("live") <= at("firstObject");
+            // a read of lazer can miss the map or the song's time for a moment
+            let blind = client == "lazer" && ["live", "lastObject"].iter().any(|k| bm.pointer(&format!("/time/{k}")).and_then(Value::as_f64).is_none());
+            let at_start = !blind && at("live") <= at("firstObject");
             t.saw_start |= at_start;
+            if t.saw_start {
+                t.furthest = t.furthest.max(at("live"));
+            }
+            let before = t.last_play.as_ref().filter(|p| p.started_at == t.play_started_at).cloned();
+            let mods = raw.pointer("/play/mods").filter(|m| !m.is_null()).or(before.as_ref().map(|p| &p.mods)).cloned().unwrap_or(Value::Null);
+            // lazer's time is the song's, which stops with its audio even if there are notes after it
+            let judgements = lazer_judgements(&raw, &mods).filter(|_| client == "lazer");
+            t.saw_unjudged |= judgements.is_some_and(|(judged, all)| judged < all);
+            let judged = t.saw_unjudged && judgements.is_some_and(|(judged, all)| judged >= all);
             // where the reader said it was, lazer's by hash under files/
             let map_file = |k: &str| match (str_of(files.get(k)).filter(|x| !x.is_empty()), client == "lazer") {
                 (Some(f), true) => Some(t.lazer_files_dir.join(f).to_string_lossy().into_owned()),
@@ -888,14 +929,20 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
                 chart_file: map_file("beatmap"),
                 audio_file: map_file("audio"),
                 cover: map_cover(&raw, client),
-                completed: at("lastObject") > 0.0 && at("live") >= at("lastObject") && (t.saw_start || client != "lazer"),
+                completed: judged || at("lastObject") > 0.0 && at("live") >= at("lastObject") && (t.saw_start || client != "lazer"),
+                through: t.saw_start && at("lastObject") > 0.0 && t.furthest >= at("lastObject") / 2.0,
+                read: (at("live"), at("lastObject"), judgements),
                 started_at: t.play_started_at,
                 // the most judged so far: a play's end can reset the reader's counts on its last frames
                 live: {
                     let judged = |l: &Option<Value>| l.as_ref().and_then(|l| l["judged"].as_u64()).unwrap_or(0);
-                    let before = t.last_play.as_ref().filter(|p| p.started_at == t.play_started_at).and_then(|p| p.live.clone());
+                    let before = before.as_ref().and_then(|p| p.live.clone());
                     if judged(&live) >= judged(&before) { live.clone() } else { before }
                 },
+            };
+            let play = match before.filter(|_| blind) {
+                Some(b) => LastPlay { completed: b.completed || play.completed, live: play.live, ..b },
+                None => play,
             };
             // a finished torii play is kept as it ended: torii's results are over the player, so play
             // again or going back to song select can come while it still says play
@@ -905,7 +952,9 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
                     t.pending_finish = Some(PendingFinish { since: now_ms(), play: done, viewed: None, stale: None, retried: false });
                     t.play_started_at = now_ms();
                     t.saw_start = at_start;
-                    t.last_play = Some(LastPlay { started_at: t.play_started_at, ..play });
+                    t.saw_unjudged = false;
+                    t.furthest = at("live");
+                    t.last_play = Some(LastPlay { started_at: t.play_started_at, completed: false, through: false, ..play });
                 }
                 Some(_) => {}
                 None => t.last_play = Some(play),
@@ -941,7 +990,14 @@ pub(crate) fn on_frame(b: &Arc<Bridge>, mut raw: Value) {
         if state == "resultScreen" && t.prev_state.as_deref() != Some("resultScreen") {
             let finished = t.prev_state.as_deref() == Some("play");
             t.own_results = finished && t.last_play.as_ref().is_some_and(|p| p.whose == "playing");
-            if let Some(play) = t.last_play.clone().filter(|p| finished && (p.completed || p.client != "lazer")) {
+            if let Some(play) = t.last_play.as_ref().filter(|p| finished && p.client == "lazer" && p.whose == "playing" && !p.completed && !p.through) {
+                let (live, last, judgements) = play.read;
+                let judged = judgements.map_or("judgements unknown".into(), |(judged, all)| format!("{judged} of {all} judged"));
+                let seen = if t.saw_start { "" } else { "not " };
+                log!("not counted as finished: {} (at {live} of {last} ms, {judged}, start {seen}seen)", crate::types::text(&play.beatmap.title));
+            }
+            // lazer shows results of finished plays only, whatever its mods did to the last notes
+            if let Some(play) = t.last_play.clone().filter(|p| finished && (p.completed || p.through || p.client != "lazer")) {
                 let retried = t.play_retries.zip(t.results_retries).is_some_and(|(now, then)| now > then);
                 t.pending_finish = Some(PendingFinish { since: now_ms(), play, viewed: t.viewed_result.clone(), stale: t.last_result_shown.clone(), retried });
             }
@@ -1347,6 +1403,16 @@ data: ")));
             captured(&[torii("selectPlay", 0.0), torii("play", 0.0), torii("play", 91_000.0), torii("play", 0.0), torii("play", 91_000.0), torii("play", 12_000.0), torii("selectPlay", 12_100.0)]),
             2
         );
+        // with its judgements, which stay up on those results
+        let judged = |live, n: u32| {
+            let mut f = torii("play", live);
+            f["beatmap"]["stats"] = json!({ "judgements": { "all": 1000, "holdOff": 800, "invert": 1200 } });
+            f["play"]["columns"] = json!([[n, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]);
+            f
+        };
+        let play = [torii("selectPlay", 0.0), judged(0.0, 0), judged(91_000.0, 1000), judged(12_000.0, 1000), judged(91_000.0, 1000), judged(12_000.0, 1000)];
+        assert_eq!(captured(&[&play[..], &[torii("selectPlay", 12_100.0)]].concat()), 1);
+        assert_eq!(captured(&[&play[..], &[judged(0.0, 0), judged(91_000.0, 1000), judged(12_000.0, 1000), torii("selectPlay", 12_100.0)]].concat()), 2);
         // or the second attempt is quit partway
         assert_eq!(captured(&[torii("selectPlay", 0.0), torii("play", 0.0), torii("play", 91_000.0), torii("play", 0.0), torii("play", 30_000.0), torii("selectPlay", 30_100.0)]), 1);
         // song select's preview starts partway in, it looping past the last note isn't another play
@@ -1422,6 +1488,56 @@ data: ")));
         assert_eq!(check(Some("some_one")), (false, false));
         assert_eq!(check(Some("another")), (true, true));
         assert_eq!(check(None), (true, true));
+    }
+
+    // lazer's time is the song's own, which stops where its audio ends: a map can have notes after that
+    #[tokio::test]
+    async fn lazer_plays_of_songs_that_end_before_their_notes_count() {
+        let judged = |state, live, n: u32| {
+            let mut f = frame("lazer", state, live);
+            f["beatmap"]["stats"] = json!({ "judgements": { "all": 1000, "holdOff": 800, "invert": 1200 } });
+            if n > 0 {
+                f["play"]["columns"] = json!([[n, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]);
+            }
+            f
+        };
+        let start = [judged("selectPlay", 40_000.0, 0), judged("play", 0.0, 0), judged("play", 60_000.0, 700)];
+        let then = |rest: &[Value]| captured(&[&start[..], rest].concat());
+        assert_eq!(then(&[judged("play", 88_000.0, 1000), judged("resultScreen", 88_000.0, 0), judged("selectPlay", 88_000.0, 0)]), 1);
+        assert_eq!(then(&[judged("play", 88_000.0, 1000), judged("lobby", 88_000.0, 0)]), 1);
+        // the last reading came just before the last notes, and lazer has results of finished plays only
+        assert_eq!(then(&[judged("play", 88_000.0, 990), judged("resultScreen", 88_000.0, 0), judged("selectPlay", 88_000.0, 0)]), 1);
+        // a room left just before the end has no results
+        assert_eq!(then(&[judged("play", 88_000.0, 990), judged("lobby", 88_000.0, 0)]), 0);
+        assert_eq!(then(&[judged("play", 88_000.0, 1000), judged("selectPlay", 88_000.0, 0)]), 0);
+        // the next one loading, with the judgements of the one before still there
+        let loading = [judged("play", 88_000.0, 1000), judged("lobby", 88_000.0, 0), judged("play", 0.0, 1000), judged("lobby", 0.0, 0)];
+        assert_eq!(then(&loading), 1);
+        // read only from partway in, as when Hashi is opened during it
+        assert_eq!(captured(&[judged("play", 60_000.0, 700), judged("play", 88_000.0, 1000), judged("resultScreen", 88_000.0, 0), judged("selectPlay", 88_000.0, 0)]), 1);
+        let inverted = |state, live, n| {
+            let mut f = judged(state, live, n);
+            f["play"]["mods"]["name"] = json!("DTIN");
+            f
+        };
+        let start_inverted = [judged("lobby", 0.0, 0), inverted("play", 0.0, 0)];
+        // these change how many judgements there are
+        assert_eq!(captured(&[&start_inverted[..], &[inverted("play", 60_000.0, 1000), judged("lobby", 60_000.0, 0)]].concat()), 0);
+        assert_eq!(captured(&[&start_inverted[..], &[inverted("play", 86_000.0, 1200), judged("lobby", 86_000.0, 0)]].concat()), 1);
+        // Invert drops the ends of the last holds, so its results come before the map's end
+        assert_eq!(captured(&[&start_inverted[..], &[inverted("play", 86_000.0, 1100), judged("resultScreen", 86_000.0, 0), judged("selectPlay", 86_000.0, 0)]].concat()), 1);
+        // the last reading missed the map, its time and its mods
+        let mut blind = judged("play", 0.0, 0);
+        blind["beatmap"] = json!({});
+        blind["play"] = json!({});
+        for rest in [[judged("play", 91_000.0, 0), blind.clone()], [judged("play", 80_000.0, 0), blind.clone()]] {
+            assert_eq!(then(&[&rest[..], &[judged("resultScreen", 91_000.0, 0), judged("selectPlay", 91_000.0, 0)]].concat()), 1);
+        }
+        assert_eq!(then(&[judged("play", 80_000.0, 0), blind, judged("selectPlay", 80_000.0, 0)]), 0);
+        // a replay's are never a play
+        let mut replay = judged("play", 88_000.0, 1000);
+        replay["play"]["replay"] = json!(true);
+        assert_eq!(then(&[replay, judged("resultScreen", 88_000.0, 0), judged("selectPlay", 88_000.0, 0)]), 0);
     }
 
     #[tokio::test]

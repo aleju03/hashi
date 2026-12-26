@@ -1,5 +1,5 @@
 // the reader as a program of its own, which Hashi runs. it prints a JSON line each time what osu!
-// shows changes, and one a second while nothing does: { phase, reason, pid, client, version, frame }, frame in the
+// shows changes, and one a second while nothing does: { phase, reason, pid, client, version, screen, frame }, frame in the
 // shape tosu's websocket sent. the play's key presses go on lines of their own, { keys: { reset,
 // frames: [[time, keys], ...] } }, reset when they start over. it leaves once its stdin closes. on linux only this file needs
 // cap_sys_ptrace, not the app with its webview
@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use osu_reader::osu::beatmap_file::BeatmapFile;
+use osu_reader::osu::lazer::lost;
 use osu_reader::osu::lazer::score::{HitEventLog, ReplayFrameLog};
 use osu_reader::osu::model::{Client, Hits, Snapshot};
 use serde_json::{json, Value};
@@ -57,7 +59,12 @@ fn main() {
             _ => None,
         };
         let ett = etterna.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "client": state.client, "version": state.version, "frame": frame, "etterna": ett }).to_string();
+        let screen = state.lazer.as_ref().map(|l| {
+            let why = lost::unread_screen(&l.gaps);
+            let unknown = why.and_then(lost::unknown_screen);
+            json!({ "unread": why.filter(|_| unknown.is_none()), "unknown": unknown, "details": l.details, "looked": l.looked, "moved": l.moved })
+        });
+        let line = json!({ "phase": state.phase, "reason": state.reason, "pid": state.pid, "client": state.client, "version": state.version, "screen": screen, "frame": frame, "etterna": ett }).to_string();
         let keys = presses.drain();
         let keys = (keys.reset || !keys.frames.is_empty()).then(|| {
             let frames: Vec<_> = keys.frames.iter().map(|f| json!([f.time, f.keys])).collect();
@@ -213,17 +220,20 @@ fn watch_etterna(_: Arc<Mutex<Option<Value>>>, _: Arc<Mutex<EttEvents>>) {}
 
 // what the reader leaves out that Hashi reads: the map's mode and key count, accuracy, whether the
 // results are a replay's, and file paths with this system's separator
-// `map_file`: the last map's checksum with its file's mode and key count. as a play ends the reader
-// misses the map for a moment and gives its last good read, which has the map but not its file
-fn frame(snapshot: &Snapshot, mut raw: Value, map_file: &mut Option<(Value, Value, Option<Value>)>) -> Value {
+// as a play ends the reader misses the map for a moment and gives its last good read, which has the
+// map but not its file: `map_file` is what the last map's file said
+fn frame(snapshot: &Snapshot, mut raw: Value, map_file: &mut Option<MapFile>) -> Value {
     let checksum = raw.pointer("/beatmap/checksum").cloned().unwrap_or(Value::Null);
-    if let Some(header) = snapshot.beatmap_file.as_ref().map(|f| &f.header) {
-        *map_file = Some((checksum.clone(), json!(header.mode), header.circle_size.map(|cs| json!(cs))));
+    if let Some(file) = &snapshot.beatmap_file {
+        *map_file = Some(MapFile::of(checksum.clone(), file));
     }
-    if let Some((_, mode, cs)) = map_file.as_ref().filter(|(of, ..)| !checksum.is_null() && *of == checksum) {
-        raw["beatmap"]["mode"] = json!({ "number": mode });
-        if let Some(cs) = cs {
+    if let Some(file) = map_file.as_ref().filter(|f| !checksum.is_null() && f.checksum == checksum) {
+        raw["beatmap"]["mode"] = json!({ "number": file.mode });
+        if let Some(cs) = file.cs {
             raw["beatmap"]["stats"]["cs"] = json!({ "original": cs, "converted": cs });
+        }
+        if let Some(n) = &file.judgements {
+            raw["beatmap"]["stats"]["judgements"] = n.clone();
         }
     }
     let v2 = |raw: &Value, key: &str| raw.pointer(&format!("/{key}/mods/number")).and_then(Value::as_u64).is_some_and(|m| m & SCORE_V2 != 0);
@@ -270,6 +280,27 @@ fn frame(snapshot: &Snapshot, mut raw: Value, map_file: &mut Option<(Value, Valu
         }
     }
     raw
+}
+
+struct MapFile {
+    checksum: Value,
+    mode: i32,
+    cs: Option<f64>,
+    judgements: Option<Value>,
+}
+
+impl MapFile {
+    fn of(checksum: Value, file: &BeatmapFile) -> MapFile {
+        let (n, holds) = (file.first_last.object_count, file.first_last.holds);
+        MapFile {
+            checksum,
+            mode: file.header.mode,
+            cs: file.header.circle_size,
+            // a hold is judged at both ends. Hold Off leaves only its start, Invert makes holds between a
+            // column's notes and drops its last
+            judgements: file.is_mania().then(|| json!({ "all": n + holds, "holdOff": n, "invert": 2 * n.saturating_sub(file.columns_used) })),
+        }
+    }
 }
 
 // the play's judgements so far, by column: [perfect, great, good, ok, meh, miss]

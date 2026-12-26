@@ -45,6 +45,25 @@ pub fn detect_stable_variant(_target: &win::Target) -> &'static str {
 /// 当前 32 位 stable 进程实际使用的偏移表变体：0=stable/unknown，1=ppysb。
 pub static ACTIVE_STABLE_VARIANT: AtomicU8 = AtomicU8::new(0);
 const GAME_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+// seconds until a game that couldn't be read is tried again. one that's starting can be within a few,
+// one that can't be read at all would have its whole memory gone through every time
+const UNREAD_WAITS: [u64; 10] = [1, 1, 2, 2, 4, 4, 8, 8, 16, 30];
+
+// after these, about 20 seconds in, lazer is read without its screens: the map still shows
+const SCREENLESS_TRIES: usize = 7;
+
+#[cfg(any(windows, target_os = "linux"))]
+fn wait_to_retry(target: Option<win::Target>, failures: usize) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(UNREAD_WAITS[failures.clamp(1, UNREAD_WAITS.len()) - 1]);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        thread::sleep(left.min(GAME_POLL));
+        // closed: whatever opens next isn't kept waiting
+        let gone = |t: &win::Target| t.regions_cached(&mut scan::RegionCache::new(), win::FILTER_READABLE, 1).is_empty();
+        if target.as_ref().is_none_or(gone) {
+            return;
+        }
+    }
+}
 
 /// 主循环：发现 → 附着 → 定址 → 每 tick 读 + 过门 + 发布。
 #[cfg(any(windows, target_os = "linux"))]
@@ -57,6 +76,7 @@ pub fn run(
     let mut anchors: Option<patterns::AnchorTable> = None;
     let mut stable_table: Option<offsets::StableTable> = None;
     let mut lazer_attach: Option<lazer::Attach> = None;
+    let mut lost_screen = lazer::lost::LostScreen::default();
     let mut hit_player: Option<u64> = None;
     let mut hit_state = lazer::score::PollState::default();
     let mut replay_state = lazer::score::ReplayPollState::default();
@@ -77,6 +97,7 @@ pub fn run(
     let mut anchor_cache: anchor_cache::AnchorCache = anchor_cache::AnchorCache::new();
     let mut last_scan_fail: Option<std::time::Instant> = None;
     let mut scan_fail_attempt: usize = 0;
+    let mut failed_pid: Option<u32> = None;
     let mut lost_at: Option<std::time::Instant> = None;
     let mut attach_failures: u32 = 0;
     let mut gate = Gate::new();
@@ -123,12 +144,14 @@ pub fn run(
                             target.image_path.display()
                         ),
                     );
+                    if failed_pid != Some(target.pid) {
+                        scan_fail_attempt = 0;
+                    }
                     attached = Some(target);
                     anchors = None;
                     stable_table = None;
                     lazer_attach = None;
                     regions = scan::RegionCache::new();
-                    scan_fail_attempt = 0;
                     last_scan_fail = None;
                     previous_live = None;
                     if let Some(lost_at) = lost_at.take() {
@@ -195,12 +218,15 @@ pub fn run(
                 let client = target.client().unwrap_or(Client::Stable);
                 reader.inner.lock().unwrap().version = (client == Client::Lazer).then(|| lazer::version_of(&target.image_path)).flatten();
                 if client == Client::Lazer {
-                    match lazer::attach(
-                        target,
-                        &mut regions,
-                        lazer::env_table_path(),
-                        crate::config::lazer_storage_root(),
-                    ) {
+                    // one still loading is found again once it has its screens, everything read fresh then
+                    let found = lazer::attach(target, &mut regions, lazer::env_table_path(), crate::config::lazer_storage_root()).and_then(|attach| {
+                        if attach.has_screens() || scan_fail_attempt >= SCREENLESS_TRIES {
+                            Ok(attach)
+                        } else {
+                            Err(Reason::SignatureMiss("screens"))
+                        }
+                    });
+                    match found {
                         Ok(attach) => {
                             eprintln!(
                                 "[osu] lazer L0 resolved: table={} origin={} path={} gameBase=0x{:016X} anchors={} scan_ms={}",
@@ -217,6 +243,7 @@ pub fn run(
                                 None,
                             );
                             lazer_attach = Some(attach);
+                            lost_screen = Default::default();
                             last_scan_fail = None;
                             scan_fail_attempt = 0;
                             gate.on_anchor_resolved(now_ms);
@@ -251,12 +278,13 @@ pub fn run(
                                 extra,
                             );
                             scan_fail_attempt += 1;
-                            attached = None;
+                            failed_pid = Some(target.pid);
+                            let unread = attached.take();
                             regions = scan::RegionCache::new();
                             lost_at = Some(std::time::Instant::now());
                             attach_failures = 0;
                             publish_phase(&reader, Phase::Attaching, None, &format!("reason={detail}"));
-                            thread::sleep(invariants::backoff(scan_fail_attempt));
+                            wait_to_retry(unread, scan_fail_attempt);
                             continue;
                         }
                     }
@@ -358,12 +386,13 @@ pub fn run(
                             log_transition(&outcome);
                             publish_outcome(&reader, &gate, &outcome, None, None, Some(client));
                             scan_fail_attempt += 1;
-                            attached = None;
+                            failed_pid = Some(target.pid);
+                            let unread = attached.take();
                             regions = scan::RegionCache::new();
                             lost_at = Some(std::time::Instant::now());
                             attach_failures = 0;
                             publish_phase(&reader, Phase::Attaching, None, &format!("reason={detail}"));
-                            thread::sleep(invariants::backoff(scan_fail_attempt));
+                            wait_to_retry(unread, scan_fail_attempt);
                             continue;
                         }
                     }
@@ -374,6 +403,7 @@ pub fn run(
             }
         }
 
+        let mut look_again = false;
         {
             let target = attached.as_ref().expect("attached");
             let client = target.client().unwrap_or(Client::Stable);
@@ -388,9 +418,13 @@ pub fn run(
                         // 新一局由 Player/ScoreProcessor/List 指针变化或 `_size` 回退触发 reset。
                         hit_player = None;
                     }
+                    look_again = lost_screen.due(&frame.gaps, std::time::Instant::now());
                     publish_lazer_state(
                         &reader,
                         Some(lazer::Diagnostics {
+                            looked: lost_screen.looked,
+                            moved: lost_screen.moved,
+                            details: lazer::lost::unread_screen(&frame.gaps).map(|_| lazer::lost::details(attach, frame.chain.screen_stack)),
                             gaps: frame.gaps.clone(),
                             chain: Some(frame.chain),
                             ..lazer::Diagnostics::from_attach(attach)
@@ -552,6 +586,18 @@ pub fn run(
                     publish_phase(&reader, Phase::Attaching, None, &format!("reason={detail}"));
                 }
             }
+        }
+        // what's read goes on from the old place until a new one is found
+        if let (true, Some(target), Some(old)) = (look_again, attached.as_ref(), lazer_attach.as_mut()) {
+            regions = scan::RegionCache::new();
+            match lazer::attach(target, &mut regions, lazer::env_table_path(), crate::config::lazer_storage_root()) {
+                Ok(found) => {
+                    lost_screen.moved += u32::from(found.game_base != old.game_base);
+                    *old = found;
+                }
+                Err(reason) => eprintln!("[osu] looked for lazer again, not found: {}", reason.as_str()),
+            }
+            lost_screen.looked_until(std::time::Instant::now());
         }
         // 全量帧 250ms；两次全量帧之间按 100ms 读逐判定事件。
         let next_full = std::time::Instant::now() + TICK;
