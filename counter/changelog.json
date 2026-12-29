@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.3.5",
+    "date": "2026-12-28",
+    "changes": [
+      { "kind": "fixed", "text": "Fixed stable maps with no title not being detected" }
+    ]
+  },
+  {
     "version": "1.3.4",
     "date": "2026-12-26",
     "changes": [
