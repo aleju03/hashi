@@ -985,7 +985,7 @@ mod win32 {
                 Seen::Stable(path, private, regions) | Seen::Lazer(path, private, regions) => {
                     found.push((pid, path, private, regions));
                 }
-                Seen::Other | Seen::Unreadable => {}
+                Seen::Other | Seen::Unreadable(_) => {}
             }
         }
         let (kept, _) = dedupe_by_coordinate(found);
@@ -1105,6 +1105,7 @@ mod win32 {
         }
         let mut stable: Vec<CandidateRow> = Vec::new();
         let mut lazer: Vec<CandidateRow> = Vec::new();
+        let mut refused = None;
         // 3 个进程的规模，逐个开句柄取映像路径 + 磁盘 PE machine 完全够用；
         // 开不上的（权限/退出竞争）记下错误码，但不阻断其它候选。
         for (pid, _name) in procs {
@@ -1117,8 +1118,15 @@ mod win32 {
                     lazer.push((pid, path, private, toolhelp_entry(pid).0));
                     let _ = regions;
                 }
-                Seen::Other | Seen::Unreadable => {}
+                Seen::Unreadable(code) => {
+                    eprintln!("[osu] discovery: pid={pid} can't be opened, error {code}");
+                    refused = refused.filter(|c| *c == 5).or(Some(code));
+                }
+                Seen::Other => {}
             }
+        }
+        if let Some(code) = refused.filter(|_| stable.is_empty() && lazer.is_empty()) {
+            return Err(Reason::CantOpen(code));
         }
         Ok(Some(Candidates {
             stable,
@@ -1150,7 +1158,7 @@ mod win32 {
                     found_stable.push((pid, path, private, regions))
                 }
                 Seen::Lazer(path, private, regions) => found_lazer.push((pid, path, private, regions)),
-                Seen::Other | Seen::Unreadable => {}
+                Seen::Other | Seen::Unreadable(_) => {}
             }
         }
         let (stable, lazer) = dedupe_rows(found_stable, found_lazer);
@@ -1330,7 +1338,7 @@ mod win32 {
         /// 同名但不是 osu!（官方名或兼容名）、或 PE machine 认不出。
         Other,
         /// 打不开 / 取不到映像路径（权限、退出竞争）。
-        Unreadable,
+        Unreadable(u32),
     }
 
     /// 进程位数（`IsWow64Process`）：磁盘映像不可读（改名/删除/路径失效）时的回退。
@@ -1354,11 +1362,11 @@ mod win32 {
     fn see_pid(pid: u32) -> Seen {
         let handle = unsafe { OpenProcess(DESIRED_ACCESS, 0, pid) };
         if handle == 0 || handle == INVALID_HANDLE_VALUE {
-            return Seen::Unreadable;
+            return Seen::Unreadable(unsafe { GetLastError() });
         }
         let h = OwnedHandle(handle);
         let Some(path) = live_image_path(h.raw(), pid) else {
-            return Seen::Unreadable;
+            return Seen::Unreadable(unsafe { GetLastError() });
         };
         let name = path
             .file_name()

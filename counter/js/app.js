@@ -22,9 +22,28 @@ function osuLabel(reader) {
   return OSU_STATES[reader.state] ?? String(reader.state ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 }
 
+// Windows keeping osu! closed to the reader, as a toast until it's dismissed or osu! can be read
+let blockedToastNode = null;
+let blockedToastClosed = false;
+
+function blockedToast() {
+  const blocked = snapshot?.reader?.blocked;
+  if (OVERLAY || !blocked || blocked.fix) {
+    blockedToastNode?.remove();
+    blockedToastNode = null;
+    blockedToastClosed = false;
+    return;
+  }
+  if (blockedToastClosed || blockedToastNode?.isConnected) return;
+  blockedToastNode = toast({
+    kind: "osu-blocked", label: "osu!", line: "osu! can't be read",
+    onclose: () => (blockedToastClosed = true),
+  }, 0);
+}
+
 function blockedHint() {
   const { blocked } = snapshot.reader;
-  return blocked && el("div", { class: "blocked" },
+  return blocked?.fix && el("div", { class: "blocked" },
     el("p", {}, `${snapshot.reader.osu || snapshot.reader.etterna?.unread !== "access" ? "osu!" : "Etterna"} can't be read until you run this once:`),
     el("code", { title: "Click to copy", onclick: (e) => {
       navigator.clipboard?.writeText(blocked.fix);
@@ -193,6 +212,7 @@ function render() {
 
 function draw() {
   ettToast();
+  blockedToast();
   if (themeDraft) {
     renderWaiting = true;
     return;

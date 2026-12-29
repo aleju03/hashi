@@ -21,6 +21,8 @@ pub enum Reason {
     ProcessNotFound,
     MultipleInstances,
     ClientAmbiguous,
+    // osu! is there but windows wouldn't open it, with its error
+    CantOpen(u32),
     /// 锚点扫描没命中：`signature-miss:<key>`（key = `patterns::Anchor::key`）。
     SignatureMiss(&'static str),
     /// 构建不在已验证台账里：`unsupported-build:<hash>`（**人工诊断标签**，非自动门）。
@@ -41,6 +43,7 @@ impl Reason {
             Reason::ProcessNotFound => "process-not-found".to_string(),
             Reason::MultipleInstances => "multiple-instances".to_string(),
             Reason::ClientAmbiguous => "client-ambiguous".to_string(),
+            Reason::CantOpen(code) => format!("cant-open:{code}"),
             Reason::SignatureMiss(key) => format!("signature-miss:{key}"),
             Reason::UnsupportedBuild(hash) => format!("unsupported-build:{hash}"),
             Reason::LazerOffsetsMissing(version) => format!("lazer-offsets-missing:{version}"),
@@ -57,6 +60,7 @@ impl Reason {
             Reason::ProcessNotFound.as_str(),
             Reason::MultipleInstances.as_str(),
             Reason::ClientAmbiguous.as_str(),
+            Reason::CantOpen(5).as_str(),
             Reason::SignatureMiss("statusPtr").as_str(),
             Reason::UnsupportedBuild("0".repeat(32)).as_str(),
             Reason::LazerOffsetsMissing("0".to_string()).as_str(),
@@ -88,7 +92,7 @@ impl Reason {
     pub fn is_discovery(&self) -> bool {
         matches!(
             self,
-            Reason::ProcessNotFound | Reason::MultipleInstances | Reason::ClientAmbiguous
+            Reason::ProcessNotFound | Reason::MultipleInstances | Reason::ClientAmbiguous | Reason::CantOpen(_)
         )
     }
 }

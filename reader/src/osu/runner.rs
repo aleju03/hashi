@@ -185,8 +185,9 @@ pub fn run(
                     let retry_soon = win::retry_soon();
                     let used_sweep = win::last_discovery_used_sweep();
                     // no game yet: looked for every second so one that starts is seen at once (windows'
-                    // slow sweep keeps its own pace); the backoff is for one that's there but won't attach
-                    let delay = if reason == Reason::ProcessNotFound {
+                    // slow sweep keeps its own pace), and one that can't be opened until it's restarted; the backoff
+                    // is for one that's there but won't attach
+                    let delay = if matches!(reason, Reason::ProcessNotFound | Reason::CantOpen(_)) {
                         GAME_POLL
                     } else {
                         sweep_delay(lost_from_attached, elapsed_ms, attach_failures, retry_soon, used_sweep)

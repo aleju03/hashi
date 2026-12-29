@@ -14,6 +14,10 @@ use crate::{game, log, Bridge};
 const RETRY_BLOCKED: Duration = Duration::from_secs(5);
 // a game that's starting or changing screens can't be read for a moment either
 const UNREAD_FOR: Duration = Duration::from_secs(10);
+// one that's closing can't be opened for a moment
+const REFUSED_FOR: Duration = Duration::from_secs(5);
+// windows' "access denied"
+const REFUSED: &str = "cant-open:5";
 
 const NAME: &str = if cfg!(windows) { "hashi-reader.exe" } else { "hashi-reader" };
 
@@ -81,6 +85,7 @@ pub(crate) fn start(b: &Arc<Bridge>) {
                     // it leaves once this closes, with the app
                     let _stdin = child.stdin.take();
                     let mut blocked_since = None;
+                    let mut refused_since = None;
                     if let Some(out) = child.stdout.take() {
                         let mut lines = BufReader::new(out).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
@@ -88,9 +93,14 @@ pub(crate) fn start(b: &Arc<Bridge>) {
                             if let Some(line) = osu_log.next(&msg, Instant::now()) {
                                 log!("{line}");
                             }
+                            if msg.get("phase").is_some() {
+                                let refused = msg.get("reason").and_then(Value::as_str) == Some(REFUSED);
+                                refused_since = refused.then(|| refused_since.unwrap_or_else(Instant::now));
+                            }
+                            let refused = refused_since.is_some_and(|at| at.elapsed() >= REFUSED_FOR);
                             // a capability only counts from a program's start, so a fresh one picks up
                             // the fix as soon as it's run
-                            if !on_line(&b, &exe, msg) {
+                            if !on_line(&b, &exe, msg, refused) {
                                 blocked_since = None;
                             } else if blocked_since.get_or_insert_with(Instant::now).elapsed() >= RETRY_BLOCKED {
                                 break;
@@ -183,7 +193,7 @@ impl OsuLog {
 }
 
 // { phase, reason, pid, client, version, screen, frame }. true while linux keeps it out
-fn on_line(b: &Arc<Bridge>, exe: &Path, msg: Value) -> bool {
+fn on_line(b: &Arc<Bridge>, exe: &Path, msg: Value, refused: bool) -> bool {
     if let Some(keys) = msg.get("keys") {
         crate::live::on_keys(b, keys);
         return false;
@@ -194,6 +204,7 @@ fn on_line(b: &Arc<Bridge>, exe: &Path, msg: Value) -> bool {
     }
     let denied = msg.get("reason").and_then(Value::as_str) == Some("access-denied") || msg.pointer("/etterna/unread").and_then(Value::as_str) == Some("access");
     let blocked = (denied && cfg!(target_os = "linux")).then(|| format!("sudo setcap cap_sys_ptrace=eip {}", shell_quote(&exe.display().to_string())));
+    let blocked = (blocked.is_some() || refused).then_some(game::Blocked { fix: blocked });
     game::set_blocked(b, blocked);
     game::on_etterna(b, msg.get("etterna"));
     match msg.get("frame").filter(|f| f.is_object()) {
@@ -254,6 +265,9 @@ mod tests {
         assert_eq!(at(16, read()), None);
         assert_eq!(at(17, json!({ "phase": "waiting", "reason": "process-not-found", "frame": null })), None);
         assert_eq!(at(18, json!({ "phase": "healthy", "client": "stable", "version": null, "frame": {} })).as_deref(), Some("reading osu!stable"));
+        let refused = || json!({ "phase": "attaching", "reason": "cant-open:5", "client": null, "version": null, "frame": null });
+        assert_eq!(at(20, refused()), None, "it may be closing");
+        assert_eq!(at(30, refused()).as_deref(), Some("osu! is open but can't be read (cant-open:5)"));
     }
 
     #[test]

@@ -56,7 +56,7 @@ pub(crate) struct PendingFinish {
     retried: bool,
 }
 
-// blocked: { fix } when osu! runs but linux won't let hashi-reader read it
+// blocked: { fix } when osu! runs but the system won't let hashi-reader read it, fix null on windows
 pub(crate) struct ReaderState {
     pub connected: bool,
     pub osu: bool,
@@ -67,7 +67,7 @@ pub(crate) struct ReaderState {
     pub map: Option<Value>,
     // its background, for the overlay
     pub map_cover: Option<Cover>,
-    pub blocked: Option<String>,
+    pub blocked: Option<Blocked>,
     // what a running Etterna shows, as the reader read it
     pub etterna: Option<Value>,
     // when the Etterna song being played started
@@ -195,7 +195,7 @@ impl ReaderState {
             "state": self.state,
             "player": self.player,
             "map": self.map,
-            "blocked": self.blocked.as_ref().map(|fix| json!({ "fix": fix })),
+            "blocked": self.blocked.as_ref().map(|Blocked { fix }| json!({ "fix": fix })),
             "live": self.live,
             "etterna": self.etterna.as_ref().map(|e| {
                 let mut v = etterna_public(e);
@@ -1149,13 +1149,18 @@ pub(crate) fn osu_gone(b: &Arc<Bridge>) {
     }
 }
 
-// Some(the command that lets it read osu!) while linux keeps it out
-pub(crate) fn set_blocked(b: &Arc<Bridge>, blocked: Option<String>) {
+// the system keeps it out of osu!. `fix`: the command that lets it in on linux, windows has none
+#[derive(PartialEq)]
+pub struct Blocked {
+    pub fix: Option<String>,
+}
+
+pub(crate) fn set_blocked(b: &Arc<Bridge>, blocked: Option<Blocked>) {
     let changed = {
         let mut s = b.st();
         let changed = s.reader.blocked != blocked;
         if changed {
-            if let Some(fix) = &blocked {
+            if let Some(Blocked { fix: Some(fix) }) = &blocked {
                 log!("a game is running but can't be read; fix: {fix}");
             }
             s.reader.blocked = blocked;
