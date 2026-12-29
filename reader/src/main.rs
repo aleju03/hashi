@@ -235,6 +235,12 @@ fn frame(snapshot: &Snapshot, mut raw: Value, map_file: &mut Option<MapFile>) ->
         if let Some(n) = &file.judgements {
             raw["beatmap"]["stats"]["judgements"] = n.clone();
         }
+        // a map can come with only its original title and artist
+        for (key, name) in [("title", &file.title), ("artist", &file.artist)] {
+            if !name.is_empty() && raw["beatmap"][key].as_str().is_none_or(str::is_empty) {
+                raw["beatmap"][key] = json!(name);
+            }
+        }
     }
     let v2 = |raw: &Value, key: &str| raw.pointer(&format!("/{key}/mods/number")).and_then(Value::as_u64).is_some_and(|m| m & SCORE_V2 != 0);
     let lazer = snapshot.client == Some(Client::Lazer);
@@ -284,6 +290,8 @@ fn frame(snapshot: &Snapshot, mut raw: Value, map_file: &mut Option<MapFile>) ->
 
 struct MapFile {
     checksum: Value,
+    title: String,
+    artist: String,
     mode: i32,
     cs: Option<f64>,
     judgements: Option<Value>,
@@ -292,8 +300,11 @@ struct MapFile {
 impl MapFile {
     fn of(checksum: Value, file: &BeatmapFile) -> MapFile {
         let (n, holds) = (file.first_last.object_count, file.first_last.holds);
+        let either = |name: &str, unicode: &str| if name.is_empty() { unicode } else { name }.to_string();
         MapFile {
             checksum,
+            title: either(&file.header.title, &file.header.title_unicode),
+            artist: either(&file.header.artist, &file.header.artist_unicode),
             mode: file.header.mode,
             cs: file.header.circle_size,
             // a hold is judged at both ends. Hold Off leaves only its start, Invert makes holds between a
@@ -399,4 +410,24 @@ fn accuracy(h: &Hits, perfect_counts_more: bool) -> f64 {
     let top = if perfect_counts_more { 305.0 } else { 300.0 };
     let points = top * f64::from(h.geki) + 300.0 * f64::from(h.n300) + 200.0 * f64::from(h.katu) + 100.0 * f64::from(h.n100) + 50.0 * f64::from(h.n50);
     100.0 * points / (top * total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_reader::osu::beatmap_file;
+
+    #[test]
+    fn a_map_without_a_title_goes_by_its_original_one() {
+        let map = |title: &str| {
+            let text = format!("osu file format v14\n[General]\nMode: 3\n[Metadata]\nTitle:{title}\nTitleUnicode:原題\nArtist:\nArtistUnicode:\n");
+            let snapshot = Snapshot { beatmap_file: Some(beatmap_file::parse(&text)), ..Default::default() };
+            let read = if title.is_empty() { json!({ "checksum": "a" }) } else { json!({ "checksum": "a", "title": title }) };
+            frame(&snapshot, json!({ "beatmap": read }), &mut None)["beatmap"].clone()
+        };
+        assert_eq!(map("")["title"], "原題");
+        assert_eq!(map("Yu Sheng")["title"], "Yu Sheng");
+        assert!(map("")["artist"].is_null());
+        assert_eq!(map("")["mode"]["number"], 3);
+    }
 }

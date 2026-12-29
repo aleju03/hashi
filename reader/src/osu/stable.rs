@@ -1309,6 +1309,30 @@ pub fn game_folder(_image_path: &std::path::Path) -> Option<String> {
     None
 }
 
+// a map's folder as it's on disk: a name without a title ends in a space, which osu! keeps in memory
+// but windows drops when the folder's made
+pub fn folder_on_disk(folder: &str) -> String {
+    let real = |part: &str| match part.trim_end_matches([' ', '.']) {
+        "" => part.to_string(),
+        kept => kept.to_string(),
+    };
+    folder.split('\\').map(real).collect::<Vec<_>>().join("\\")
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::folder_on_disk;
+
+    #[test]
+    fn a_folder_loses_the_space_it_ends_in() {
+        assert_eq!(folder_on_disk("123  - "), "123  -");
+        assert_eq!(folder_on_disk("pack \\123 A - B."), "pack\\123 A - B");
+        assert_eq!(folder_on_disk("123 A - B"), "123 A - B");
+        assert_eq!(folder_on_disk(".."), "..");
+        assert_eq!(folder_on_disk(""), "");
+    }
+}
+
 #[cfg(test)]
 mod name_tests {
     use super::replay_from_player_name;

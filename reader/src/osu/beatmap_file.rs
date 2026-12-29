@@ -92,6 +92,8 @@ pub struct TimingPoint {
 pub struct Header {
     pub title: String,
     pub artist: String,
+    pub title_unicode: String,
+    pub artist_unicode: String,
     /// `[General] Mode`（0=std / 1=taiko / 2=ctb / 3=mania；缺省 0）。
     pub mode: i32,
     /// `[Difficulty] OverallDifficulty`（缺省 8.0；V2 LN 头档窗口用）。
@@ -340,6 +342,8 @@ pub fn parse(text: &str) -> BeatmapFile {
                     match key {
                         "Title" => out.header.title = value.to_string(),
                         "Artist" => out.header.artist = value.to_string(),
+                        "TitleUnicode" => out.header.title_unicode = value.to_string(),
+                        "ArtistUnicode" => out.header.artist_unicode = value.to_string(),
                         "Creator" => out.header.creator = value.to_string(),
                         "Version" => out.header.version = value.to_string(),
                         _ => {}

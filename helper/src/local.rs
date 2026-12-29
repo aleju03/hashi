@@ -636,7 +636,7 @@ fn listed_charts(db: &[u8], songs: &Path, wanted: &HashSet<String>) -> Option<Ha
         for n in &mut names {
             *n = r.raw_string().ok()?;
         }
-        let [artist, _, title, _, _, version, _, md5, file] = names;
+        let [artist, artist_unicode, title, title_unicode, _, version, _, md5, file] = names;
         // status, note counts, when it was changed, AR
         r.take(1 + 6 + 8 + 4).ok()?;
         let cs = f32::from_le_bytes(r.take(4).ok()?.try_into().ok()?);
@@ -668,14 +668,29 @@ fn listed_charts(db: &[u8], songs: &Path, wanted: &HashSet<String>) -> Option<Ha
         let folder = r.raw_string().ok()?;
         r.take(8 + 5 + 4 + 1).ok()?;
         let Some(md5) = md5.and_then(|m| std::str::from_utf8(m).ok()).filter(|m| wanted.contains(*m)) else { continue };
-        let path = songs.join(text(folder).replace('\\', "/")).join(text(file));
+        let path = songs.join(folder_on_disk(&text(folder))).join(text(file));
         if path.is_file() {
             let keys = crate::beatmap::key_count(f64::from(cs));
-            let chart = Chart { mania: mode == 3, artist: text(artist), title: text(title), version: text(version), keys, id: Some(id).filter(|id| *id > 0) };
+            let chart = Chart { mania: mode == 3, artist: either(text(artist), text(artist_unicode)), title: either(text(title), text(title_unicode)), version: text(version), keys, id: Some(id).filter(|id| *id > 0) };
             out.insert(md5.to_string(), (path, chart));
         }
     }
     Some(out)
+}
+
+// a name without a title ends in a space, which osu! keeps in its list but windows drops when the
+// folder's made
+fn folder_on_disk(folder: &str) -> String {
+    let real = |part: &str| match part.trim_end_matches([' ', '.']) {
+        "" => part.to_string(),
+        kept => kept.to_string(),
+    };
+    folder.split('\\').map(real).collect::<Vec<_>>().join("/")
+}
+
+// a map can come with only its original title and artist
+fn either(name: String, unicode: String) -> String {
+    if name.is_empty() { unicode } else { name }
 }
 
 fn read_chart(file: &Path, md5: &str) -> Option<Chart> {
@@ -684,8 +699,8 @@ fn read_chart(file: &Path, md5: &str) -> Option<Chart> {
     let field = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim().to_string();
     Some(Chart {
         mania: crate::beatmap::made_for_mania(&text),
-        artist: field("Artist"),
-        title: field("Title"),
+        artist: either(field("Artist"), field("ArtistUnicode")),
+        title: either(field("Title"), field("TitleUnicode")),
         version: field("Version"),
         keys: crate::beatmap::key_count(crate::beatmap::parse_float(&field("CircleSize"))),
         id: field("BeatmapID").parse().ok().filter(|id| *id > 0),
@@ -1811,13 +1826,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hashi-list-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("sub/1 A - B")).unwrap();
         std::fs::write(root.join("sub/1 A - B/b.osu"), "").unwrap();
+        std::fs::create_dir_all(root.join("2  -")).unwrap();
+        std::fs::write(root.join("2  -/d.osu"), "").unwrap();
         let mut db = 20_250_107i32.to_le_bytes().to_vec();
         db.extend([0; 4 + 1 + 8]);
         text(&mut db, "me");
-        db.extend(3i32.to_le_bytes());
-        // the last one's file is gone
-        for (md5, mode, file, id) in [("aa", 0u8, "b.osu", 0i32), ("bb", 3, "b.osu", 123), ("cc", 3, "c.osu", 0)] {
-            for s in ["A", "", "B", "", "C", "Hard", "a.mp3", md5, file] {
+        db.extend(4i32.to_le_bytes());
+        // the third one's file is gone, the last has no title and so a folder that ends in a space
+        for (md5, mode, file, id, title, folder) in [
+            ("aa", 0u8, "b.osu", 0i32, "B", "sub\\1 A - B"),
+            ("bb", 3, "b.osu", 123, "B", "sub\\1 A - B"),
+            ("cc", 3, "c.osu", 0, "B", "sub\\1 A - B"),
+            ("dd", 3, "d.osu", 5, "", "2  - "),
+        ] {
+            for s in ["A", "", title, "原題", "C", "Hard", "a.mp3", md5, file] {
                 text(&mut db, s);
             }
             db.extend([0; 1 + 6 + 8 + 4]);
@@ -1835,12 +1857,13 @@ mod tests {
             text(&mut db, "");
             text(&mut db, "tags");
             db.extend([0; 2 + 1 + 1 + 8 + 1]);
-            text(&mut db, "sub\\1 A - B");
+            text(&mut db, folder);
             db.extend([0; 8 + 5 + 4 + 1]);
         }
         let wanted = ["aa", "bb", "cc", "dd"].map(String::from).into();
         let found = listed_charts(&db, &root, &wanted).unwrap();
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found["dd"].1.title, "原題");
         assert!(!found["aa"].1.mania);
         let (file, c) = &found["bb"];
         assert!(file.is_file() && c.mania);

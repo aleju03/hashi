@@ -1163,7 +1163,7 @@ pub fn read_frame(
 
             snapshot.checksum = read_string(md5_off, "beatmap.md5");
             snapshot.filename = read_string(fn_off, "files.beatmap");
-            snapshot.folder = read_string(fold_off, "folders.beatmap");
+            snapshot.folder = read_string(fold_off, "folders.beatmap").map(|f| stable::folder_on_disk(&f));
             snapshot.version = read_string(ver_off, "beatmap.version");
             snapshot.artist = read_string(art_off, "beatmap.artist");
             snapshot.title = read_string(tit_off, "beatmap.title");
