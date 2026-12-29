@@ -362,12 +362,11 @@ mod linux {
         Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string())
     }
 
-    fn resident_bytes(pid: u32) -> u64 {
-        let pages = std::fs::read_to_string(format!("/proc/{pid}/statm"))
-            .ok()
-            .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .unwrap_or(0);
-        pages * 4096
+    // with what's swapped out: a game left in the background can be mostly there
+    fn memory_bytes(pid: u32) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let kb = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
+        (kb("VmRSS:") + kb("VmSwap:")) * 1024
     }
 
     // stable under wine shows as osu!.exe, lazer's own binary as osu!, torii's as torii
@@ -389,7 +388,7 @@ mod linux {
     // the biggest, a wine or lazer helper process is a few MB
     fn pick(pids: &[u32]) -> Option<u32> {
         pids.iter()
-            .map(|&pid| (pid, resident_bytes(pid)))
+            .map(|&pid| (pid, memory_bytes(pid)))
             .filter(|(_, bytes)| *bytes >= crate::osu::discovery::GAME_MIN_PRIVATE_BYTES)
             .max_by_key(|(_, bytes)| *bytes)
             .map(|(pid, _)| pid)
