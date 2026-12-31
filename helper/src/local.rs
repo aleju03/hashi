@@ -39,9 +39,11 @@ pub(crate) struct Local {
 
 // The replays the site already has for one account, so a search neither reads them nor asks about them
 // again. By the start of a hash of the file's name: osu! names every replay for its play alone. Dropped
-// after a while, so a play gone from the site comes back
+// after a while, so a play gone from the site comes back, and with the connection: what was still waiting
+// there when it ended has to be sent again
 struct Known {
     account: String,
+    connection: u64,
     since: i64,
     keys: HashMap<u64, KnownPlay>,
     changed: bool,
@@ -78,8 +80,12 @@ fn account_key(a: &Binding) -> String {
     replays::sha256_hex(format!("{}\n{}\n{}", a.issuer, a.environment, a.user_id).as_bytes())[..16].to_string()
 }
 
+fn connection_key(a: &Binding) -> u64 {
+    start_of_hash(&a.installation_id.to_string())
+}
+
 fn known_file(b: &Bridge, account: &str) -> PathBuf {
-    b.env.data_dir.join(format!("local-known-{account}.plays"))
+    b.env.data_dir.join(format!("local-known-{account}.list"))
 }
 
 // a play in that file: key, combo, both accuracies, original and its time
@@ -87,31 +93,33 @@ const KNOWN_BYTES: usize = 40;
 
 // the account's list, read in if it isn't already
 async fn load_known(b: &Arc<Bridge>, account: &Binding) {
-    let account = account_key(account);
-    if b.st().local.known.as_ref().is_some_and(|k| k.account == account) {
+    let (account, connection) = (account_key(account), connection_key(account));
+    if b.st().local.known.as_ref().is_some_and(|k| k.account == account && k.connection == connection) {
         return;
     }
     let file = known_file(b, &account);
-    // 1.3's, without the accuracies, and 1.3.2's, with stable's copies of lazer plays among the best
-    for old in ["bin", "dat"] {
+    // 1.3's, without the accuracies, 1.3.2's, with stable's copies of lazer plays among the best, and
+    // 1.3.4's, kept from one connection to the next
+    for old in ["bin", "dat", "plays"] {
         let _ = tokio::fs::remove_file(file.with_extension(old)).await;
     }
     let bytes = tokio::fs::read(file).await.unwrap_or_default();
-    let since = bytes.get(..8).and_then(|s| s.try_into().ok()).map(i64::from_le_bytes).filter(|at| now_ms() - at < KNOWN_FOR_MS);
+    let head = |at: usize| bytes.get(at..at + 8).and_then(|s| s.try_into().ok()).map(u64::from_le_bytes);
+    let since = head(0).filter(|_| head(8) == Some(connection)).map(|at| at as i64).filter(|at| now_ms() - at < KNOWN_FOR_MS);
     let keys = match since {
-        Some(_) => bytes[8..].as_chunks::<KNOWN_BYTES>().0.iter().map(|k| {
+        Some(_) => bytes[16..].as_chunks::<KNOWN_BYTES>().0.iter().map(|k| {
             let long = |at: usize| u64::from_le_bytes(k[at..at + 8].try_into().unwrap());
             let short = |at: usize| u32::from_le_bytes(k[at..at + 4].try_into().unwrap());
             (long(0), KnownPlay { combo: long(8), accuracies: [short(16), short(20)], original: long(24), at: long(32) as i64 })
         }).collect(),
         None => HashMap::new(),
     };
-    b.st().local.known = Some(Known { account, since: since.unwrap_or_else(now_ms), keys, changed: false });
+    b.st().local.known = Some(Known { account, connection, since: since.unwrap_or_else(now_ms), keys, changed: false });
 }
 
 fn add_known(local: &mut Local, account: &Binding, p: &Saved) {
-    let account = account_key(account);
-    let Some(k) = local.known.as_mut().filter(|k| k.account == account) else { return };
+    let (account, connection) = (account_key(account), connection_key(account));
+    let Some(k) = local.known.as_mut().filter(|k| k.account == account && k.connection == connection) else { return };
     // from a job 1.3 left on disk: read again on the next search
     if p.combo == 0 {
         return;
@@ -130,8 +138,9 @@ async fn save_known(b: &Arc<Bridge>) {
         let mut s = b.st();
         let Some(k) = s.local.known.as_mut().filter(|k| k.changed) else { return };
         k.changed = false;
-        let mut bytes = Vec::with_capacity(8 + k.keys.len() * KNOWN_BYTES);
+        let mut bytes = Vec::with_capacity(16 + k.keys.len() * KNOWN_BYTES);
         bytes.extend(k.since.to_le_bytes());
+        bytes.extend(k.connection.to_le_bytes());
         for (key, KnownPlay { combo, accuracies: [stable, v2], original, at }) in &k.keys {
             bytes.extend(key.to_le_bytes());
             bytes.extend(combo.to_le_bytes());
@@ -1804,6 +1813,39 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    #[tokio::test]
+    async fn a_new_connection_asks_about_everything_again() {
+        let (b, dir) = crate::auth::tests::test_bridge("http://127.0.0.1:1");
+        let on = |id: &str| Binding { issuer: Value::Null, environment: Value::Null, user_id: json!(1), installation_id: json!(id) };
+        let (old, new) = (on("old"), on("new"));
+        let kept = |b: &Arc<Bridge>| b.st().local.known.as_ref().unwrap().keys.len();
+        let file = known_file(&b, &account_key(&old));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file.with_extension("plays"), b"1.3.4's").unwrap();
+        load_known(&b, &old).await;
+        assert!(!file.with_extension("plays").exists());
+        let p = saved("stable", "someone", AT, 8);
+        add_known(&mut b.st().local, &old, &p);
+        save_known(&b).await;
+
+        // in memory, and read back from disk
+        load_known(&b, &new).await;
+        assert_eq!(kept(&b), 0);
+        b.st().local.known = None;
+        load_known(&b, &old).await;
+        assert_eq!(kept(&b), 1, "the same connection keeps it");
+        b.st().local.known = None;
+        load_known(&b, &new).await;
+        assert_eq!(kept(&b), 0);
+
+        // one still being sent for the old connection
+        add_known(&mut b.st().local, &old, &p);
+        assert_eq!(kept(&b), 0);
+        add_known(&mut b.st().local, &new, &p);
+        assert_eq!(kept(&b), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn maps_only_lazer_has() {
         let root = std::env::temp_dir().join(format!("hashi-borrow-{}", uuid::Uuid::new_v4()));
@@ -2147,7 +2189,7 @@ mod tests {
         let best = best_known(b.st().local.known.as_ref(), &[sibling]);
         assert_eq!(json!(best), json!({ of("tracked")["combo"].as_str().unwrap(): of("tracked")["accuracies"] }));
         let kept = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("local-known-")).unwrap();
-        assert_eq!(kept.metadata().unwrap().len(), 8 + 3 * KNOWN_BYTES as u64, "the two, and the copy's file");
+        assert_eq!(kept.metadata().unwrap().len(), 16 + 3 * KNOWN_BYTES as u64, "the two, and the copy's file");
 
         let ids = || found.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let searched = b.st().local.plays.clone();
@@ -2334,7 +2376,7 @@ mod tests {
         let account = Binding { issuer: Value::Null, environment: Value::Null, user_id: Value::Null, installation_id: Value::Null };
         let (first, _) = find(&b).await.unwrap();
         let found = b.st().local.found.clone();
-        b.st().local.known = Some(Known { account: account_key(&account), since: now_ms(), keys: HashMap::new(), changed: false });
+        b.st().local.known = Some(Known { account: account_key(&account), connection: connection_key(&account), since: now_ms(), keys: HashMap::new(), changed: false });
         for p in &first {
             add_known(&mut b.st().local, &account, p);
         }
