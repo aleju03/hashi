@@ -1,7 +1,7 @@
 [
   {
     "version": "1.3.5",
-    "date": "2026-12-30",
+    "date": "2026-12-31",
     "changes": [
       { "kind": "changed", "text": "Changed how dan numbers are displayed to match the website" },
       { "kind": "fixed", "text": "Fixed stable maps with no title not being detected" },
