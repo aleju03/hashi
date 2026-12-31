@@ -837,28 +837,39 @@ pub(crate) fn games(b: &Arc<Bridge>) -> Value {
     json!(games)
 }
 
+// how long a batch is asked again for before the look gives up: the site is gone for a while when it's
+// updated, and a look through thousands of plays shouldn't have to start over for that
+const KEEP_ASKING: Duration = Duration::from_secs(120);
+const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
+const ASK_AGAIN_MAX: Duration = Duration::from_secs(10);
+
 async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
-    let mut tries = 0;
+    let started = tokio::time::Instant::now();
+    let mut unanswered = ASK_AGAIN;
     loop {
-        tries += 1;
-        let res = match api(b, "/local-imports/check", Req::json(reqwest::Method::POST, asked)).await {
-            Ok(res) => res,
-            Err(Fail::Other(m)) if tries < 4 => {
-                log!("local plays: {m}, asking again");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
+        let (why, wait) = match api(b, "/local-imports/check", Req::json(reqwest::Method::POST, asked)).await {
+            Ok(res) if res.ok() => return Ok(res.json()),
+            Ok(res) => {
+                let why = format!("the check answered {}", res.status);
+                if res.status != 429 && res.status < 500 {
+                    return Err(why);
+                }
+                let wait = res.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5).clamp(1, 60);
+                (why, Duration::from_secs(wait))
+            }
+            // offline is the token's renewal not getting through
+            Err(Fail::Other(why) | Fail::Conn("offline", why)) => {
+                let wait = unanswered;
+                unanswered = (unanswered * 2).min(ASK_AGAIN_MAX);
+                (why, wait)
             }
             Err(e) => return Err(e.message().to_string()),
         };
-        if res.ok() {
-            return Ok(res.json());
+        if started.elapsed() + wait > KEEP_ASKING {
+            return Err(why);
         }
-        if tries >= 4 || (res.status != 429 && res.status < 500) {
-            return Err(format!("the check answered {}", res.status));
-        }
-        let wait = res.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5).clamp(1, 60);
-        log!("local plays: the check answered {}, asking again in {wait}s", res.status);
-        tokio::time::sleep(Duration::from_secs(wait)).await;
+        log!("local plays: {why}, asking again in {}s", wait.as_secs());
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -1881,6 +1892,49 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("never: {what}");
+    }
+
+    #[tokio::test]
+    async fn a_check_outlasts_the_site_restarting() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (tokens, checks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let down = |n: &AtomicUsize, times: usize| n.fetch_add(1, Ordering::SeqCst) < times;
+        let (t, c) = (tokens.clone(), checks.clone());
+        let app = axum::Router::new()
+            .route("/token", post(move || async move {
+                if down(&t, 6) {
+                    return (StatusCode::BAD_GATEWAY, String::new());
+                }
+                (StatusCode::OK, json!({ "access_token": "new", "expires_in": 3600 }).to_string())
+            }))
+            .route("/api/local-imports/check", post(move |q: String| async move {
+                if q.contains("refused") {
+                    return (StatusCode::NOT_FOUND, [("retry-after", "1")], String::new());
+                }
+                if down(&c, 5) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "1")], String::new());
+                }
+                (StatusCode::OK, [("retry-after", "0")], json!({ "plays": [] }).to_string())
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (b, dir) = crate::auth::tests::test_bridge(&origin);
+        {
+            let mut s = b.st();
+            s.config.key = Some(crate::auth::tests::new_key());
+            s.config.connection = Some(crate::types::Connection { refresh_token: Some("r".into()), ..Default::default() });
+            s.caps = Some(json!({ "issuer": origin, "api_prefix": "/api", "token_endpoint": format!("{origin}/token") }));
+        }
+        assert_eq!(check(&b, &json!({ "plays": [] })).await, Ok(json!({ "plays": [] })));
+        assert_eq!((tokens.load(Ordering::SeqCst), checks.load(Ordering::SeqCst)), (7, 6));
+        // a real answer isn't asked for again
+        assert_eq!(check(&b, &json!({ "plays": ["refused"] })).await, Err("the check answered 404".into()));
+        server.abort();
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
