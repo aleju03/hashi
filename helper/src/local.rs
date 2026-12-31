@@ -404,6 +404,9 @@ pub(crate) async fn cover(b: &Arc<Bridge>, id: &str) -> Option<PathBuf> {
 const AUTOPLAY_NAMES: [&str; 2] = ["osu!topus", "osu!"];
 
 // None for anything that isn't a finished mania play by a person
+// years 1 to 9999
+const DATES: std::ops::Range<i64> = -62_135_596_800_000..253_402_300_800_000;
+
 fn read_replay(file: &Path) -> Option<Saved> {
     let bytes = crate::read_capped_sync(file, crate::MAX_REPLAY_BYTES).ok()?;
     let header = osr::parse_osr(&bytes).ok().filter(|h| h.mode == 3 && h.complete && h.mods & AUTOMATED_MODS == 0)?;
@@ -414,7 +417,11 @@ fn read_replay(file: &Path) -> Option<Saved> {
     let replay = osr::parse_summary(&bytes).ok()?;
     let lazer = replay.lazer_file;
     let (mods, rate) = crate::analysis::replay_mods(&replay, lazer);
-    let md5 = header.beatmap_md5?.to_lowercase();
+    // damaged, or made by something else: the site can't take one without its map or a real date
+    let md5 = header.beatmap_md5.map(|m| m.to_lowercase()).filter(|m| m.len() == 32 && m.bytes().all(|c| c.is_ascii_hexdigit()))?;
+    if !DATES.contains(&header.played_at) {
+        return None;
+    }
     let combo = start_of_hash(&format!("{md5} {}", crate::analysis::replay_combo(&replay, lazer))).max(1);
     Some(Saved {
         // lazer names its files by this, but not every one still matches its name
@@ -852,7 +859,17 @@ const KEEP_ASKING: Duration = Duration::from_secs(120);
 const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
 const ASK_AGAIN_MAX: Duration = Duration::from_secs(10);
 
-async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
+#[derive(Debug, PartialEq)]
+enum Unchecked {
+    // these plays, not the search
+    Refused(String),
+    Failed(String),
+}
+
+// one play costs about ten, halving 1000 down to it
+const REFUSALS: u32 = 100;
+
+async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, Unchecked> {
     let started = tokio::time::Instant::now();
     let mut unanswered = ASK_AGAIN;
     loop {
@@ -860,8 +877,11 @@ async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
             Ok(res) if res.ok() => return Ok(res.json()),
             Ok(res) => {
                 let why = format!("the check answered {}", res.status);
+                if [400, 413, 422].contains(&res.status) {
+                    return Err(Unchecked::Refused(why));
+                }
                 if res.status != 429 && res.status < 500 {
-                    return Err(why);
+                    return Err(Unchecked::Failed(why));
                 }
                 let wait = res.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(5).clamp(1, 60);
                 (why, Duration::from_secs(wait))
@@ -872,10 +892,10 @@ async fn check(b: &Arc<Bridge>, asked: &Value) -> Result<Value, String> {
                 unanswered = (unanswered * 2).min(ASK_AGAIN_MAX);
                 (why, wait)
             }
-            Err(e) => return Err(e.message().to_string()),
+            Err(e) => return Err(Unchecked::Failed(e.message().to_string())),
         };
         if started.elapsed() + wait > KEEP_ASKING {
-            return Err(why);
+            return Err(Unchecked::Failed(why));
         }
         log!("local plays: {why}, asking again in {}s", wait.as_secs());
         tokio::time::sleep(wait).await;
@@ -915,7 +935,9 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
         (s.local.doing, s.local.checked) = (Some("site"), (0, open.len()));
     }
     let mut next_at = tokio::time::Instant::now();
-    for batch in open.chunks_mut(limits.check_items) {
+    let mut refusals = 0;
+    let mut left: VecDeque<&mut [&mut Saved]> = open.chunks_mut(limits.check_items).collect();
+    while let Some(batch) = left.pop_front() {
         let asked: Vec<Value> = batch
             .iter()
             .enumerate()
@@ -929,7 +951,24 @@ async fn ask_site(b: &Arc<Bridge>, plays: &mut [Saved]) -> Result<(), String> {
             .collect();
         tokio::time::sleep_until(next_at).await;
         next_at = tokio::time::Instant::now() + Duration::from_millis(limits.check_every_ms);
-        let answer = check(b, &json!({ "plays": asked })).await?;
+        let answer = match check(b, &json!({ "plays": asked })).await {
+            Ok(answer) => answer,
+            // one the site can't make sense of has all of them refused: halved until it's by itself
+            Err(Unchecked::Refused(why)) if refusals < REFUSALS => {
+                refusals += 1;
+                if batch.len() > 1 {
+                    let (first, rest) = batch.split_at_mut(batch.len() / 2);
+                    left.push_front(rest);
+                    left.push_front(first);
+                } else if let Some(p) = batch.first_mut() {
+                    log!("local plays: {why} for {}, left out", p.replay.display());
+                    p.missing = Some("refused");
+                    b.st().local.checked.0 += 1;
+                }
+                continue;
+            }
+            Err(Unchecked::Refused(why) | Unchecked::Failed(why)) => return Err(why),
+        };
         b.st().local.checked.0 += batch.len();
         for a in answer.get("plays").and_then(Value::as_array).into_iter().flatten() {
             let at = a.get("id").and_then(Value::as_str).and_then(|i| i.parse::<usize>().ok());
@@ -1964,6 +2003,68 @@ mod tests {
         panic!("never: {what}");
     }
 
+    #[test]
+    fn replays_the_site_cant_take() {
+        let file = std::env::temp_dir().join(format!("hashi-odd-{}.osr", uuid::Uuid::new_v4()));
+        let read = |md5: &str, at: i64| {
+            let mut osr = header(md5, "someone", at);
+            osr.extend(4i32.to_le_bytes());
+            osr.extend([1, 2, 3, 4]);
+            osr.extend(77i64.to_le_bytes());
+            std::fs::write(&file, osr).unwrap();
+            read_replay(&file).is_some()
+        };
+        let md5 = "0123456789ABCDEF0123456789abcdef";
+        assert!(read(md5, AT));
+        assert!(!read("", AT) && !read("123", AT) && !read(&md5.replace('0', "g"), AT));
+        assert!(!read(md5, DATES.end) && !read(md5, DATES.start - 1) && read(md5, DATES.start));
+        std::fs::remove_file(file).ok();
+    }
+
+    #[tokio::test]
+    async fn one_refused_play_doesnt_end_the_search() {
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let app = axum::Router::new().route("/api/local-imports/check", post(move |q: String| async move {
+            c.fetch_add(1, Ordering::SeqCst);
+            let q: Value = serde_json::from_str(&q).unwrap();
+            let plays = q["plays"].as_array().unwrap();
+            if plays.iter().any(|p| p["chart_md5"] == "odd") {
+                return (StatusCode::BAD_REQUEST, json!({ "error": { "code": "invalid_check" } }).to_string());
+            }
+            let all: Vec<Value> = plays.iter().map(|p| json!({ "id": p["id"], "status": if p["chart_md5"] == "had" { "tracked" } else { "new" } })).collect();
+            (StatusCode::OK, json!({ "plays": all }).to_string())
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (b, dir) = crate::auth::tests::test_bridge(&origin);
+        {
+            let mut s = b.st();
+            s.config.key = Some(crate::auth::tests::new_key());
+            s.config.connection = Some(Default::default());
+            s.connection.status = "connected".into();
+            s.access_token = Some("t".into());
+            s.access_expires_at = now_ms() + 3_600_000;
+            s.caps = Some(json!({ "issuer": origin, "api_prefix": "/api", "local_import": { "enabled": true, "check_max_items": 16, "checks_per_minute": 600 } }));
+        }
+        let plays = |odd: &[usize]| (0..40).map(|i| Saved { id: i.to_string(), at: AT, md5: if odd.contains(&i) { "odd" } else if i % 2 == 0 { "had" } else { "new" }.into(), ..Default::default() }).collect::<Vec<_>>();
+        let mut some = plays(&[21]);
+        assert_eq!(ask_site(&b, &mut some).await, Ok(()));
+        for (i, p) in some.iter().enumerate() {
+            assert_eq!(p.missing, if i == 21 { Some("refused") } else if i % 2 == 0 { Some("tracked") } else { None }, "{i}");
+        }
+        assert_eq!(b.st().local.checked, (40, 40));
+        // three batches, one of them halved four times
+        assert_eq!(calls.load(Ordering::SeqCst), 3 + 2 * 4);
+        server.abort();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[tokio::test]
     async fn a_check_outlasts_the_site_restarting() {
         use axum::http::StatusCode;
@@ -2002,7 +2103,7 @@ mod tests {
         assert_eq!(check(&b, &json!({ "plays": [] })).await, Ok(json!({ "plays": [] })));
         assert_eq!((tokens.load(Ordering::SeqCst), checks.load(Ordering::SeqCst)), (7, 6));
         // a real answer isn't asked for again
-        assert_eq!(check(&b, &json!({ "plays": ["refused"] })).await, Err("the check answered 404".into()));
+        assert_eq!(check(&b, &json!({ "plays": ["refused"] })).await, Err(Unchecked::Failed("the check answered 404".into())));
         server.abort();
         std::fs::remove_dir_all(dir).ok();
     }
