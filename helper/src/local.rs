@@ -1251,6 +1251,26 @@ fn turn(b: &Arc<Bridge>, number: u64) -> Turn {
     }
 }
 
+// connected again since: the site refuses what was still waiting under the old connection, unless the new
+// one offers it too. Those with a result stay
+fn moved(b: &Arc<Bridge>, number: u64, left: &mut VecDeque<String>) -> Option<Binding> {
+    let mut s = b.st();
+    let now = binding(&s).filter(|now| s.connection.status == "connected" && !now.installation_id.is_null())?;
+    let j = s.local.job.as_mut().filter(|j| j.number == number && j.account.installation_id != now.installation_id)?;
+    let waiting: Vec<String> = j.sent.iter().map(|(id, _)| id.clone()).collect();
+    if !waiting.is_empty() {
+        log!("local plays: a new connection, {} offered again", waiting.len());
+    }
+    j.sent.clear();
+    for id in waiting.into_iter().rev() {
+        left.push_front(id);
+    }
+    j.account = now.clone();
+    // the account is only in the whole one
+    j.kept = false;
+    Some(now)
+}
+
 // taken before the file is written, so another play letting go of the same map leaves it there
 fn take_blob(b: &Arc<Bridge>, mine: &mut Vec<String>, bytes: &[u8]) {
     let sha = replays::sha256_hex(bytes);
@@ -1414,6 +1434,8 @@ async fn ask_all(b: &Arc<Bridge>, sent: &[(String, String)]) -> Option<(Vec<(Str
         let Some((id, _)) = sent.iter().find(|(_, submission)| Some(submission.as_str()) == text("/submission_id")) else { continue };
         match text("/state") {
             Some("awaiting_assets") => again.push(id.clone()),
+            // refused for the connection it came from, not for the play
+            Some("rejected") if text("/error/code") == Some("installation_revoked") => again.push(id.clone()),
             state @ Some("accepted" | "rejected" | "expired" | "deleted" | "gone") => {
                 over.push((id.clone(), end(state, text("/review"), text("/error/code").unwrap_or(""), text("/error/message").map(String::from), osu_score(r))));
             }
@@ -1423,7 +1445,7 @@ async fn ask_all(b: &Arc<Bridge>, sent: &[(String, String)]) -> Option<(Vec<(Str
     Some((over, again))
 }
 
-// the site lost its files
+// the site lost its files, or its connection ended
 fn send_again(b: &Arc<Bridge>, left: &mut VecDeque<String>, id: String) {
     if let Some(j) = &mut b.st().local.job {
         j.take(Step::Again(id.clone()));
@@ -1512,6 +1534,12 @@ async fn run(b: &Arc<Bridge>, number: u64) {
         let turn = turn(b, number);
         if matches!(turn, Turn::Gone) {
             break;
+        }
+        if let Some(account) = moved(b, number, &mut left) {
+            load_known(b, &account).await;
+            (next_ask, ask_at, asked_pages) = (0, 0, 0);
+            // also with none waiting, the account changed
+            saved = None;
         }
         let (limits, waiting, held, stopped, done) = {
             let s = b.st();
@@ -2280,6 +2308,147 @@ mod tests {
         server.abort();
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn plays_waiting_under_an_old_connection_are_offered_again() {
+        use axum::extract::State;
+        use axum::routing::post;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Site {
+            link: &'static str,
+            // by play: the connection it waits under
+            waiting: HashMap<String, &'static str>,
+            // the play and the connection of each offer
+            offers: Vec<(String, &'static str)>,
+            refused_once: bool,
+            done: bool,
+        }
+        type S = State<Arc<Mutex<Site>>>;
+        let app = axum::Router::new()
+            .route("/api/local-imports/reserve", post(|State(st): S, q: String| async move {
+                let q: Value = serde_json::from_str(&q).unwrap();
+                let mut s = st.lock().unwrap();
+                let link = s.link;
+                let answers: Vec<Value> = q["plays"].as_array().unwrap().iter().map(|m| {
+                    let id = m["replay"]["sha256"].as_str().unwrap().to_string();
+                    s.offers.push((id.clone(), link));
+                    s.waiting.insert(id.clone(), link);
+                    json!({ "submission_id": id, "state": "queued", "error": null, "needs_replay": false, "needs_beatmap": false })
+                }).collect();
+                json!({ "plays": answers }).to_string()
+            }))
+            .route("/api/submissions", post(|State(st): S, m: String| async move {
+                let m: Value = serde_json::from_str(&m).unwrap();
+                let id = m["replay"]["sha256"].as_str().unwrap().to_string();
+                let mut s = st.lock().unwrap();
+                let link = s.link;
+                s.offers.push((id.clone(), link));
+                json!({ "submission_id": id, "state": "queued" }).to_string()
+            }))
+            .route("/api/local-imports/status", post(|State(st): S, q: String| async move {
+                let q: Value = serde_json::from_str(&q).unwrap();
+                let mut s = st.lock().unwrap();
+                let all: Vec<Value> = q["submission_ids"].as_array().unwrap().iter().map(|id| {
+                    if !s.done {
+                        return json!({ "submission_id": id, "state": "queued" });
+                    }
+                    // one the site was at when the old connection ended
+                    if !std::mem::replace(&mut s.refused_once, true) {
+                        return json!({ "submission_id": id, "state": "rejected", "error": { "code": "installation_revoked", "message": "Gone." } });
+                    }
+                    assert_eq!(s.waiting[id.as_str().unwrap()], "new");
+                    json!({ "submission_id": id, "state": "accepted", "review": "clear" })
+                }).collect();
+                json!({ "submissions": all }).to_string()
+            }));
+        let site = Arc::new(Mutex::new(Site { link: "old", ..Default::default() }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = app.with_state(site.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (b, dir) = crate::auth::tests::test_bridge(&origin);
+        let connect = |link: &'static str| {
+            site.lock().unwrap().link = link;
+            let mut s = b.st();
+            s.config.key = Some(crate::auth::tests::new_key());
+            s.signing_key = None;
+            s.config.connection = Some(crate::types::Connection { user_id: json!(1), installation_id: json!(link), ..Default::default() });
+            s.connection.status = "connected".into();
+            s.access_token = Some(link.into());
+            s.access_expires_at = now_ms() + 3_600_000;
+        };
+        let disconnect = || {
+            let mut s = b.st();
+            s.config.connection = None;
+            s.connection.status = "disconnected".into();
+        };
+        connect("old");
+        b.st().caps = Some(json!({ "issuer": origin, "api_prefix": "/api", "local_import": {
+            "enabled": true, "reservations_per_minute": 600, "status_max_items": 100, "status_poll_seconds": 1,
+            "bundle": { "max_plays": 40, "max_bytes": 70_000 },
+        } }));
+        let plays: Vec<Saved> = (0..6).map(|i| {
+            let (replay, chart) = (dir.join(format!("{i}.osr")), dir.join(format!("{i}.osu")));
+            let (bytes, osu) = (format!("replay {i}"), format!("osu file format v14\n[General]\nMode: 3\n//{i}\n"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&replay, &bytes).unwrap();
+            std::fs::write(&chart, &osu).unwrap();
+            Saved { id: replays::sha256_hex(bytes.as_bytes()), md5: replays::md5_hex(osu.as_bytes()), at: AT + i, replay, chart: Some(chart), ..saved("stable", "someone", AT + i, i as u64 + 1) }
+        }).collect();
+        let ids = || plays.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let found = || plays.iter().map(|p| (p.id.clone(), p.clone())).collect();
+        let waiting = |n: usize| b.st().local.job.as_ref().is_some_and(|j| j.sent.len() == n);
+        let offers = |link: &str| site.lock().unwrap().offers.iter().filter(|(_, l)| *l == link).count();
+
+        // the same one again: nothing goes twice
+        b.st().local.plays = found();
+        assert!(send(&b, ids()));
+        until("all waiting", || waiting(6)).await;
+        disconnect();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        connect("old");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!((offers("old"), waiting(6)), (6, true));
+
+        // a new one, and closed right after
+        disconnect();
+        connect("new");
+        until("offered again", || offers("new") == 6 && waiting(6)).await;
+        assert_eq!(b.st().local.job.as_ref().unwrap().account.installation_id, "new");
+        save(&b).await;
+        let read = read_job(&b).await.unwrap();
+        assert_eq!((read.account.installation_id, read.sent.len()), (json!("new"), 6));
+
+        // the refused one goes once more, and all of them get through
+        site.lock().unwrap().done = true;
+        until("all over", || !b.st().local.busy()).await;
+        {
+            let s = b.st();
+            let results = &s.local.job.as_ref().unwrap().results;
+            assert_eq!((results.len(), results.iter().all(|(_, r, _)| r == "sent")), (6, true), "{results:?}");
+            assert_eq!(s.local.known.as_ref().unwrap().keys.len(), 6, "known under the new one");
+        }
+        assert_eq!(offers("new"), 7);
+
+        // stopped: they aren't sent for the player again, the next search finds them
+        site.lock().unwrap().done = false;
+        assert!(steer(&b, "seen"));
+        b.st().local.plays = found();
+        assert!(send(&b, ids()));
+        until("waiting again", || waiting(6)).await;
+        assert!(steer(&b, "stop"));
+        let before = offers("newer");
+        disconnect();
+        connect("newer");
+        until("over", || !b.st().local.busy()).await;
+        assert_eq!(offers("newer"), before);
+
+        server.abort();
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
