@@ -294,6 +294,33 @@ function sharing() {
   ];
 }
 
+// asked before disconnecting while local plays go: the ones already up are left behind with the connection
+let leaving = false;
+
+function accountSetting(c, host, reconnect) {
+  const ask = leaving && !reconnect && localRunning();
+  const leave = (on) => () => {
+    leaving = on;
+    render();
+  };
+  const disconnect = () => {
+    leaving = false;
+    action("disconnect");
+  };
+  return el("div", { class: `setting${ask ? " leaving" : ""}` },
+    el("div", { class: "text" },
+      el("span", { class: "title" }, "Connected as ", c.username),
+      ask ? el("span", { class: "line warn", role: "alert" }, "Your local plays are still being sent.") : host && el("span", { class: "line" }, host)),
+    // staying is the one under the cursor, so a double click on Disconnect doesn't go through
+    ask
+      ? el("div", { class: "leave" },
+          el("button", { class: "link", disabled: slow, onclick: disconnect }, "Disconnect anyway"),
+          el("button", { class: "key", onclick: leave(false) }, "Stay connected"))
+      : reconnect
+        ? el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect again")
+        : el("button", { class: "key danger", disabled: slow, onclick: localRunning() ? leave(true) : disconnect }, "Disconnect"));
+}
+
 function settings(c, host, reconnect) {
   const computer = [
     snapshot.autostart != null && toggle("Open Hashi on startup", snapshot.autostart, "autostart"),
@@ -308,13 +335,7 @@ function settings(c, host, reconnect) {
     account: () => c.username
       ? [sharing(), [
           localSetting(),
-          el("div", { class: "setting" },
-            el("div", { class: "text" },
-              el("span", { class: "title" }, "Connected as ", c.username),
-              host && el("span", { class: "line" }, host)),
-            reconnect
-              ? el("button", { class: "key go", disabled: slow, onclick: () => action("connect") }, "Connect again")
-              : el("button", { class: "key danger", disabled: slow, onclick: () => action("disconnect") }, "Disconnect")),
+          accountSetting(c, host, reconnect),
         ]]
       : [el("div", { class: "setting" },
           el("div", { class: "text" },
@@ -348,6 +369,7 @@ function settings(c, host, reconnect) {
     unsaved && el("p", { class: "status bad" }, unsaved),
     settingsSigns(tabs, settingsTab, (key) => {
       settingsTab = key;
+      leaving = false;
       render();
     }),
     el("div", { class: "setting-cols" }, pages[settingsTab]().map((part) => [part].flat(Infinity).filter(Boolean)).filter((part) => part.length).map((part) => el("div", {}, part))),
@@ -361,6 +383,7 @@ function settings(c, host, reconnect) {
 
 function toggleSettings() {
   settingsOpen = !settingsOpen;
+  leaving = false;
   ettPage = null;
   dropLocal();
   if (settingsOpen) {

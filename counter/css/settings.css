@@ -228,6 +228,26 @@
   gap: 10px;
 }
 
+.setting.leaving {
+  flex-wrap: wrap;
+}
+
+.setting.leaving .text {
+  flex-basis: 200px;
+}
+
+.setting .leave {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.setting .leave .link {
+  font-size: 12px;
+  color: var(--bad);
+}
+
 .setting .reset {
   font-size: 12px;
   color: var(--osu-f1);
