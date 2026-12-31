@@ -433,10 +433,13 @@ function rating(p) {
     dan && danText(r.dan));
 }
 
-// on a play the dan reads as its name and the site's number for it, "beta-- (12.34)"
+// the site sends 14 for the middle of the 14th dan and shows it half a level up, so 14.00 to 14.99 is the 14th
+const DAN_SHIFT = 0.5;
+
+// on a play the dan reads as its name and the site's number for it, "beta-- (12.05)"
 function danText(d) {
   return el("span", { class: `dan-text${d.eligible ? "" : " off"}`, title: d.eligible ? null : "This play doesn't count toward your dan" },
-    el("b", {}, danName(d)), typeof d.raw === "number" && ` (${d.raw.toFixed(2)})`);
+    el("b", {}, danName(d)), typeof d.raw === "number" && ` (${(d.raw + DAN_SHIFT).toFixed(2)})`);
 }
 
 // a page of plays sized to the window, so a long session doesn't turn into a long scroll. a row with
