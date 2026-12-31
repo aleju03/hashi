@@ -4,7 +4,8 @@
     "date": "2026-12-30",
     "changes": [
       { "kind": "changed", "text": "Changed how dan numbers are displayed to match the website" },
-      { "kind": "fixed", "text": "Fixed stable maps with no title not being detected" }
+      { "kind": "fixed", "text": "Fixed stable maps with no title not being detected" },
+      { "kind": "fixed", "text": "Fixed local plays getting stuck after reconnecting" }
     ]
   },
   {
