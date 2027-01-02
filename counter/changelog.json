@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.3.6",
+    "date": "2027-01-01",
+    "changes": [
+      { "kind": "fixed", "text": "Fixed the connect button not opening the browser on some PCs" },
+      { "kind": "fixed", "text": "Fixed local plays search failing because of one broken replay" }
+    ]
+  },
+  {
     "version": "1.3.5",
     "date": "2026-12-31",
     "changes": [
