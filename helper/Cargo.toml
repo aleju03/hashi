@@ -25,7 +25,8 @@ lzma-rs = "0.3"
 md-5 = "0.10"
 moxcms = "0.8"
 notify = { version = "8", default-features = false }
-open = "5"
+# the feature has Windows open links itself, in the default browser
+open = { version = "5", features = ["shellexecute-on-windows"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
 percent-encoding = "2"
 rand = "0.8"
